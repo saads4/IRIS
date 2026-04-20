@@ -24,3 +24,5 @@ email-validator>=2.2.0
 pandas-datareader>=0.10.0
 websocket-client>=1.6.0
 logzero>=1.7.0
+yfinance>=0.2.0
+pyarrow>=14.0.0

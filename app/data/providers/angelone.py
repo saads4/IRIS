@@ -242,7 +242,7 @@ class AngelOneClient:
             "todate":      to_date,
         }
 
-        log.info(f"[AngelOne] Fetching candles: {symbol} ({exchange}:{token}) {from_date} → {to_date}")
+        log.info(f"[AngelOne] Fetching candles: {symbol} ({exchange}:{token}) {from_date} -> {to_date}")
         resp = httpx.post(
             _CANDLE_URL,
             json=payload,
@@ -257,7 +257,7 @@ class AngelOneClient:
 
         candles = data.get("data", [])
         if not candles:
-            raise ValueError(f"SmartAPI returned no candles for {symbol} ({from_date} → {to_date})")
+            raise ValueError(f"SmartAPI returned no candles for {symbol} ({from_date} -> {to_date})")
 
         # Each candle: [timestamp, open, high, low, close, volume]
         df = pd.DataFrame(candles, columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"])

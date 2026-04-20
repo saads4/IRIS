@@ -43,6 +43,7 @@ async def run_backtest(
             max_position_pct=req.max_position_pct,
             expert_type=req.expert_type,
             groq_api_key=req.groq_api_key,
+            data_provider=req.data_provider or "angelone",
         )
 
         result = ts.model_dump()

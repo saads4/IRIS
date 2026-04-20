@@ -167,10 +167,11 @@ class ManagerAgent:
         max_position_pct: float = 1.0,
         expert_type: str | None = None,
         groq_api_key: str | None = None,
+        data_provider: str = "angelone",
     ) -> Tearsheet:
 
         run_id = new_run_id()
-        log.info(f"=== IRIS Run {run_id} | {asset} | {start_date}→{end_date} ===")
+        log.info(f"=== IRIS Run {run_id} | {asset} | {start_date} -> {end_date} ===")
 
         t0 = time.time()
 
@@ -192,6 +193,9 @@ class ManagerAgent:
                 spec.strategy_type = StrategyType(expert_type)
             except ValueError:
                 pass
+
+        # Propagate data provider selection into spec so all agents can use it
+        spec.data_provider = (data_provider or "angelone").lower()
 
         # ---------- 2. Select expert ----------
         expert_cls = EXPERT_MAP.get(spec.strategy_type, DEFAULT_EXPERT)

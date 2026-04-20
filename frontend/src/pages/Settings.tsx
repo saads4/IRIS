@@ -4,7 +4,7 @@ import type { ExpertType } from '../store/irisStore'
 import { useState } from 'react'
 import QuantWorkspace from '../components/QuantWorkspace'
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || ''
 
 export default function Settings() {
   const {

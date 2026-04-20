@@ -31,7 +31,8 @@ class RiskAnalysisAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running Monte Carlo + GARCH")
         try:
-            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))
             close = df["Close"].values
             returns = np.diff(close) / close[:-1]
             returns = returns[np.isfinite(returns)]

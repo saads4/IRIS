@@ -6,6 +6,7 @@ import { runStrategy, listTearsheets, automateStrategy, healthCheck, getMe } fro
 
 export type AppPhase = 'idle' | 'running' | 'complete' | 'error' | 'automating'
 export type AgentStatus = 'idle' | 'running' | 'done' | 'error'
+export type DataProvider = 'angelone' | 'yfinance'
 
 export interface AgentStatusInfo {
   status: AgentStatus
@@ -104,6 +105,9 @@ interface IRISStore {
   // ── Backend health ──
   backendAlive: boolean
 
+  // ── Data provider mode ──
+  dataProvider: DataProvider
+
   // ── Current user ──
   currentUser: CurrentUser | null
 
@@ -118,6 +122,7 @@ interface IRISStore {
   setMaxPositionPct: (m: number) => void
   setMcPaths: (n: number) => void
   setExpertType: (t: ExpertType) => void
+  setDataProvider: (p: DataProvider) => void
 
   // ── Pipeline actions ──
   runPipeline: () => Promise<void>
@@ -182,6 +187,8 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
   mcPaths:        persisted.mcPaths        ?? 1000,
   expertType:     persisted.expertType     ?? 'risk_analysis',
 
+  dataProvider: (localStorage.getItem('iris_data_provider') as DataProvider) ?? 'angelone',
+
   appPhase: 'idle',
   error: null,
   tearsheet: null,
@@ -209,6 +216,10 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
   setMaxPositionPct: (m) => set({ maxPositionPct: m }),
   setMcPaths: (n) => set({ mcPaths: n }),
   setExpertType: (t) => set({ expertType: t }),
+  setDataProvider: (p) => {
+    localStorage.setItem('iris_data_provider', p)
+    set({ dataProvider: p })
+  },
 
   // ── Pipeline ──
   setAgentStatus: (name, status, message) =>
@@ -245,15 +256,30 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
 
     const setAgent = get().setAgentStatus
 
-    setAgent('Manager Agent', 'running', 'Parsing strategy...')
-    await delay(500)
-    setAgent('Manager Agent', 'done', 'Strategy parsed')
+    // Step 1: Manager parsing
+    setAgent('Manager Agent', 'running', 'Step 1/7 — Parsing strategy prompt...')
 
-    setAgent('Trader Strategy', 'running', 'Running trader simulation...')
-    setAgent('Expert Agent', 'running', `Running ${state.expertType} analysis...`)
+    // Steps 3+4 shown as pending while request is in-flight
+    setAgent('Trader Strategy', 'idle', 'Waiting for Manager...')
+    setAgent('Expert Agent',    'idle', 'Waiting for Manager...')
+    setAgent('Verifier',        'idle', 'Waiting...')
+    setAgent('Comparator',      'idle', 'Waiting...')
 
     // Read Groq key from env (set by user in VITE_GROQ_API_KEY)
     const groqKey = import.meta.env.VITE_GROQ_API_KEY as string | undefined
+
+    // Small delay so user sees Step 1 before agents start
+    await delay(300)
+    setAgent('Manager Agent', 'done', 'Step 1/7 — Strategy parsed')
+
+    // Step 2: Manager allocates agents
+    setAgent('Manager Agent', 'running', 'Step 2/7 — Allocating agents...')
+    await delay(250)
+    setAgent('Manager Agent', 'done', `Step 2/7 — Expert selected: ${state.expertType}`)
+
+    // Steps 3 & 4: Trader + Expert run IN PARALLEL
+    setAgent('Trader Strategy', 'running', 'Step 3/7 — Running trader simulation...')
+    setAgent('Expert Agent',    'running', `Step 4/7 — Running ${state.expertType} benchmark...`)
 
     try {
       const tearsheet = await runStrategy({
@@ -268,17 +294,34 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
         monte_carlo_paths: state.mcPaths,
         expert_type: state.expertType,
         groq_api_key: groqKey || undefined,
+        data_provider: state.dataProvider,
       })
 
-      setAgent('Trader Strategy', 'done', `Completed in ${tearsheet.trader.elapsed_seconds.toFixed(1)}s`)
-      setAgent('Expert Agent', 'done', `Completed in ${tearsheet.expert.elapsed_seconds.toFixed(1)}s`)
+      // Step 3 result
+      setAgent('Trader Strategy', 'done',
+        `Step 3/7 — Done in ${tearsheet.trader.elapsed_seconds.toFixed(1)}s`)
+
+      // Step 4 result
+      setAgent('Expert Agent', 'done',
+        `Step 4/7 — Done in ${tearsheet.expert.elapsed_seconds.toFixed(1)}s`)
+
+      // Step 5: Verifier
+      await delay(150)
+      setAgent('Verifier', 'running', 'Step 5/7 — Validating both outputs...')
+      await delay(350)
+      setAgent('Verifier', 'done', 'Step 5/7 — Outputs verified ✓')
+
+      // Step 6: Comparator
+      await delay(100)
+      setAgent('Comparator', 'running', 'Step 6/7 — Building performance tearsheet...')
       await delay(300)
-      setAgent('Verifier', 'running', 'Validating results...')
-      await delay(400)
-      setAgent('Verifier', 'done', 'Results verified')
-      setAgent('Comparator', 'running', 'Generating comparison...')
-      await delay(300)
-      setAgent('Comparator', 'done', 'Tearsheet ready')
+      setAgent('Comparator', 'done', 'Step 6/7 — Tearsheet ready')
+
+      // Step 7: Manager presents results + narrative
+      await delay(100)
+      setAgent('Manager Agent', 'running', 'Step 7/7 — Preparing results & narrative...')
+      await delay(200)
+      setAgent('Manager Agent', 'done', 'Step 7/7 — Results ready')
 
       set({ tearsheet, appPhase: 'complete' })
     } catch (err: any) {
@@ -287,8 +330,8 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
       // Handle broadcasting shape-mismatch errors with a retry
       if (message.includes('operands could not be broadcast together with shapes')) {
         try {
-          setAgent('Trader Strategy', 'running', 'Retrying with adjusted parameters...')
-          setAgent('Expert Agent', 'running', 'Retrying with adjusted parameters...')
+          setAgent('Trader Strategy', 'running', 'Step 3/7 — Retrying simulation...')
+          setAgent('Expert Agent',    'running', 'Step 4/7 — Retrying benchmark...')
 
           const adjustedEndDate = new Date(normalizeDate(state.endDate))
           const adjustedStartDate = new Date(normalizeDate(state.startDate))
@@ -310,17 +353,25 @@ export const useIRISStore = create<IRISStore>((set, get) => ({
             monte_carlo_paths: Math.min(state.mcPaths, 500),
             expert_type: state.expertType,
             groq_api_key: groqKey || undefined,
+            data_provider: state.dataProvider,
           })
 
-          setAgent('Trader Strategy', 'done', `Completed (retry) in ${tearsheet.trader.elapsed_seconds.toFixed(1)}s`)
-          setAgent('Expert Agent', 'done', `Completed (retry) in ${tearsheet.expert.elapsed_seconds.toFixed(1)}s`)
+          setAgent('Trader Strategy', 'done',
+            `Step 3/7 — Done (retry) in ${tearsheet.trader.elapsed_seconds.toFixed(1)}s`)
+          setAgent('Expert Agent', 'done',
+            `Step 4/7 — Done (retry) in ${tearsheet.expert.elapsed_seconds.toFixed(1)}s`)
+          await delay(150)
+          setAgent('Verifier', 'running', 'Step 5/7 — Validating both outputs...')
+          await delay(350)
+          setAgent('Verifier', 'done', 'Step 5/7 — Outputs verified')
+          await delay(100)
+          setAgent('Comparator', 'running', 'Step 6/7 — Building performance tearsheet...')
           await delay(300)
-          setAgent('Verifier', 'running', 'Validating results...')
-          await delay(400)
-          setAgent('Verifier', 'done', 'Results verified')
-          setAgent('Comparator', 'running', 'Generating comparison...')
-          await delay(300)
-          setAgent('Comparator', 'done', 'Tearsheet ready')
+          setAgent('Comparator', 'done', 'Step 6/7 — Tearsheet ready')
+          await delay(100)
+          setAgent('Manager Agent', 'running', 'Step 7/7 — Preparing results & narrative...')
+          await delay(200)
+          setAgent('Manager Agent', 'done', 'Step 7/7 — Results ready')
 
           set({ tearsheet, appPhase: 'complete' })
           return

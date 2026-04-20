@@ -15,7 +15,8 @@ class TrendFollowingAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running SMA Crossover (20/50)")
         try:
-            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))
             if df.empty:
                 raise ValueError("No data returned for asset")
             

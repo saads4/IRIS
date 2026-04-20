@@ -1,6 +1,9 @@
 import axios from 'axios'
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
+// In development, Vite proxies /api and /auth → backend (see vite.config.ts).
+// VITE_API_BASE is only needed for production builds pointing at a remote server.
+// Leave it unset in .env for local dev — the Vite proxy handles routing.
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || ''
 
 /* ── Axios Client ─────────────────────────────────────────────────────────── */
 const client = axios.create({
@@ -31,6 +34,7 @@ export interface RunRequest {
   monte_carlo_paths: number
   expert_type?: string
   groq_api_key?: string
+  data_provider?: string
 }
 
 export interface TearsheetMetrics {

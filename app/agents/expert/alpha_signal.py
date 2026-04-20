@@ -28,8 +28,11 @@ class AlphaSignalAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running Kalman Filter + Pairs Trading (Cointegration)")
         try:
-            df_x = load_ohlcv("SPY", spec.start_date, spec.end_date)
-            df_y = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            _provider = getattr(spec, 'data_provider', 'angelone')
+            df_x = load_ohlcv("SPY", spec.start_date, spec.end_date,
+                              data_provider=_provider)
+            df_y = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                              data_provider=_provider)
 
             # Align on common dates
             combined = pd.concat(

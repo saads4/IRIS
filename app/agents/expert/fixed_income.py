@@ -32,7 +32,8 @@ class FixedIncomeAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running Vasicek + Duration/Convexity Bond Analytics")
         try:
-            df = load_ohlcv("TLT", spec.start_date, spec.end_date)  # Bond ETF proxy
+            df = load_ohlcv("TLT", spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))  # Bond ETF proxy
             close = df["Close"].values
             dates = [str(d.date()) for d in df.index]
             n = len(close)

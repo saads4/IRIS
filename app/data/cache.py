@@ -72,7 +72,7 @@ class DataCache:
             return None
         try:
             df = pd.read_parquet(kp)
-            log.info(f"[Cache] Hit: {ticker} {start}→{end} ({len(df)} bars)")
+            log.info(f"[Cache] Hit: {ticker} {start} -> {end} ({len(df)} bars)")
             return df
         except Exception as e:
             log.warning(f"[Cache] Read error for {kp}: {e}")
@@ -86,7 +86,7 @@ class DataCache:
         try:
             df.to_parquet(kp)
             self._meta_path(kp).write_text(str(time.time()))
-            log.info(f"[Cache] Stored: {ticker} {start}→{end} ({len(df)} bars)")
+            log.info(f"[Cache] Stored: {ticker} {start} -> {end} ({len(df)} bars)")
         except Exception as e:
             log.warning(f"[Cache] Write error for {kp}: {e}")
 

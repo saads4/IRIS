@@ -31,9 +31,11 @@ class PortfolioAgent(BaseExpertAgent):
         log.info(f"[{self.name}] Running Mean-Variance + Black-Litterman Optimisation")
         try:
             dfs = {}
+            _provider = getattr(spec, 'data_provider', 'angelone')
             for ticker in BASKET:
                 try:
-                    df = load_ohlcv(ticker, spec.start_date, spec.end_date)
+                    df = load_ohlcv(ticker, spec.start_date, spec.end_date,
+                                   data_provider=_provider)
                     dfs[ticker] = df["Close"]
                 except Exception:
                     pass

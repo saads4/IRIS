@@ -27,7 +27,8 @@ class MicrostructureAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running RegimeHMM + VWAP execution scheduling")
         try:
-            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))
             close  = df["Close"].values
             volume = (
                 df["Volume"].values

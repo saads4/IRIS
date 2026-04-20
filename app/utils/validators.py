@@ -16,7 +16,7 @@ def validate_ticker(ticker: str) -> bool:
 
 def validate_date_range(start: str, end: str) -> tuple[bool, str]:
     if not date_range_valid(start, end):
-        return False, f"Invalid date range: {start} → {end}"
+        return False, f"Invalid date range: {start} -> {end}"
     return True, ""
 
 def validate_capital(capital: float) -> tuple[bool, str]:

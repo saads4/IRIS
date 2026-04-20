@@ -1,6 +1,6 @@
 """
-GET /api/quote/{symbol} — Real-time NSE/BSE quote via Angel One SmartAPI.
-GET /api/symbols/search — Search symbols in the SmartAPI master.
+GET /api/quote/{symbol}     — Real-time quote via Angel One SmartAPI or yfinance.
+GET /api/symbols/search     — Search symbols (Angel One SmartAPI or yfinance lookup).
 """
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
@@ -11,18 +11,27 @@ router = APIRouter()
 
 
 @router.get("/quote/{symbol}")
-async def get_quote(symbol: str, exchange: str = Query("NSE", pattern="^(NSE|BSE)$")):
+async def get_quote(
+    symbol: str,
+    exchange: str = Query("NSE", pattern="^(NSE|BSE|US|NYSE|NASDAQ)$"),
+    provider: str = Query("angelone", pattern="^(angelone|yfinance)$"),
+):
     """
-    Fetch real-time quote for an NSE/BSE symbol.
+    Fetch real-time quote for a symbol.
 
     Parameters
     ----------
-    symbol   : Trading symbol e.g. RELIANCE, INFY, NIFTY50
-    exchange : NSE (default) or BSE
+    symbol   : Trading symbol e.g. RELIANCE, INFY, AAPL, SPY
+    exchange : NSE (default), BSE, US, NYSE, NASDAQ
+    provider : 'angelone' (default) or 'yfinance'
     """
     try:
-        from app.data.providers.angelone import fetch_quote
-        data = fetch_quote(symbol.upper(), exchange.upper())
+        if provider == "yfinance":
+            from app.data.providers.yfinance_provider import fetch_quote_yfinance
+            data = fetch_quote_yfinance(symbol.upper(), exchange.upper())
+        else:
+            from app.data.providers.angelone import fetch_quote
+            data = fetch_quote(symbol.upper(), exchange.upper())
         return data
     except EnvironmentError as e:
         raise HTTPException(status_code=503, detail=str(e))
@@ -34,12 +43,29 @@ async def get_quote(symbol: str, exchange: str = Query("NSE", pattern="^(NSE|BSE
 
 
 @router.get("/symbols/search")
-async def search_symbols(q: str = Query(..., min_length=1), exchange: str = Query("NSE")):
+async def search_symbols(
+    q: str = Query(..., min_length=1),
+    exchange: str = Query("NSE"),
+    provider: str = Query("angelone", pattern="^(angelone|yfinance)$"),
+):
     """
-    Search SmartAPI instrument master for symbols matching query string.
-    Returns up to 20 results with name and token.
+    Search for symbols matching query string.
+
+    - Angel One mode: searches SmartAPI instrument master (NSE/BSE).
+    - yfinance mode: returns a single best-match using yfinance ticker info lookup.
     """
     try:
+        if provider == "yfinance":
+            # yfinance doesn't have a search API — do a direct Ticker lookup
+            import yfinance as yf
+            yf_sym = f"{q.upper()}.NS" if exchange.upper() == "NSE" else \
+                     f"{q.upper()}.BO" if exchange.upper() == "BSE" else q.upper()
+            ticker_obj = yf.Ticker(yf_sym)
+            info = ticker_obj.info
+            name = info.get("longName") or info.get("shortName") or yf_sym
+            return [{"symbol": q.upper(), "exchange": exchange.upper(), "token": "N/A", "name": name, "yf_symbol": yf_sym}]
+
+        # Angel One path
         from app.data.providers.angelone import get_client
         client = get_client()
         if not client._symbol_map:
@@ -56,3 +82,4 @@ async def search_symbols(q: str = Query(..., min_length=1), exchange: str = Quer
     except Exception as e:
         log.error(f"[SymbolSearch] Error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+

@@ -47,7 +47,7 @@ class VerifierAgent:
 
         ok = len(issues) == 0
         if ok:
-            log.info("[Verifier] Both results pass verification ✓")
+            log.info("[Verifier] Both results pass verification - OK")
         else:
             log.warning(f"[Verifier] Issues found: {issues}")
 

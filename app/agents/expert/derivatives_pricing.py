@@ -27,7 +27,8 @@ class DerivativesPricingAgent(BaseExpertAgent):
         t0 = time.time()
         log.info(f"[{self.name}] Running BSM + Binomial Tree delta-hedged simulation")
         try:
-            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))
             close = df["Close"].values
             dates = [str(d.date()) for d in df.index]
             n = len(close)

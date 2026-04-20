@@ -18,7 +18,8 @@ class TraderStrategyAgent:
         t0 = time.time()
         log.info(f"[{self.name}] Running trader backtest on {spec.asset}")
         try:
-            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date)
+            df = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
+                            data_provider=getattr(spec, 'data_provider', 'angelone'))
             if df.empty:
                 raise ValueError(f"No data for {spec.asset}")
 

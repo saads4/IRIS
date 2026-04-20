@@ -28,7 +28,17 @@ class Settings(BaseSettings):
     # Server configuration
     port: int = 8000
     log_level: str = "INFO"
-    cors_origins: List[str] = ["http://localhost:5173", "http://localhost:5174", "http://localhost:3000"]
+    # CORS: read from CORS_ORIGINS env var (comma-separated) or allow all localhost ports
+    cors_origins: List[str] = [
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:5175",
+        "http://localhost:3000",
+        "http://localhost:8080",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
+        "http://127.0.0.1:3000",
+    ]
 
     # Database
     db_url: str = "sqlite:///./iris.db"

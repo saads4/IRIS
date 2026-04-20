@@ -36,7 +36,8 @@ class ComparatorAgent:
         # Fetch SPY benchmark
         benchmark_equity = []
         try:
-            spy = load_ohlcv("SPY", spec.start_date, spec.end_date)
+            spy = load_ohlcv("SPY", spec.start_date, spec.end_date,
+                             data_provider=getattr(spec, 'data_provider', 'angelone'))
             spy_close = spy["Close"].values
             spy_dates = [str(d.date()) for d in spy.index]
             spy_returns = np.diff(spy_close) / spy_close[:-1]

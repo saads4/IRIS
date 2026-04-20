@@ -41,6 +41,7 @@ class StrategySpec(BaseModel):
     strategy_type: StrategyType = StrategyType.ALPHA_SIGNAL
     confidence: float = 0.0
     parsed_rules_text: str = ""
+    data_provider: str = "angelone"   # "angelone" | "yfinance"
 
 
 class AgentResult(BaseModel):
@@ -97,3 +98,4 @@ class RunRequest(BaseModel):
     monte_carlo_paths: int = 1000
     expert_type: Optional[str] = None
     groq_api_key: Optional[str] = None
+    data_provider: Optional[str] = "angelone"   # "angelone" | "yfinance"
