@@ -1,168 +1,47 @@
 import { useEffect } from 'react'
-
-import { useNavigate } from 'react-router-dom'
-
-import { motion } from 'framer-motion'
-
-import { Clock, BarChart3, ChevronRight } from 'lucide-react'
-
+import { Link, useNavigate } from 'react-router-dom'
+import Panel from '../components/Panel'
+import { percent } from '../lib/format'
 import { useIRISStore } from '../store/irisStore'
 
-import QuantWorkspace from '../components/QuantWorkspace'
-
-
+const tone = (v: number | null) => (v == null ? 'label' : v >= 0 ? 'up' : 'down')
 
 export default function History() {
-
-  const { historyItems, historyLoading, loadHistory } = useIRISStore()
-
+  const { historyItems: items, historyLoading: loading, historyError: error, loadHistory } = useIRISStore()
   const navigate = useNavigate()
 
+  useEffect(() => { loadHistory() }, [loadHistory])
 
-
-  useEffect(() => {
-
-    loadHistory()
-
-  }, [loadHistory])
-
-
-
+  if (error) return <div className="alert" role="alert">{error}</div>
   return (
-
-    <QuantWorkspace>
-
-      <div className="main-stack">
-
-        <div className="card-header">
-
-          <Clock size={18} color="var(--teal)" />
-
-          <h1 className="font-mono">Run History</h1>
-
+    <Panel title="Run history" flush>
+      {items.length === 0 ? (
+        <p className={`panel-body ${loading ? 'loading' : 'label'}`}>{loading ? 'LOADING…' : 'No runs yet.'}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="table">
+            <thead>
+              <tr>
+                <th className="left">Run</th><th className="left">Asset</th><th className="left">Period</th>
+                <th>Sharpe</th><th>CAGR</th><th>Max drawdown</th><th>Run on</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((r) => (
+                <tr key={r.run_id} className="cursor-pointer" onClick={() => navigate(`/history/${r.run_id}`)}>
+                  <td className="left"><Link className="amber" to={`/history/${r.run_id}`} onClick={(e) => e.stopPropagation()}>{r.run_id}</Link></td>
+                  <td className="left">{r.asset}</td>
+                  <td className="left">{r.start_date} → {r.end_date}</td>
+                  <td className={tone(r.sharpe)}>{r.sharpe?.toFixed(2) ?? '—'}</td>
+                  <td className={tone(r.cagr)}>{r.cagr == null ? '—' : percent(r.cagr)}</td>
+                  <td>{r.max_drawdown == null ? '—' : percent(r.max_drawdown)}</td>
+                  <td className="label">{new Date(r.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-
-
-
-        {historyLoading && (
-
-          <div className="stack gap-sm">
-
-            {Array.from({ length: 4 }).map((_, i) => (
-
-              <div key={i} className="skeleton" style={{ height: 80, borderRadius: 12 }} />
-
-            ))}
-
-          </div>
-
-        )}
-
-
-
-        {!historyLoading && historyItems.length === 0 && (
-
-          <div className="iris-card" style={{ textAlign: 'center', padding: '3rem' }}>
-
-            <BarChart3 size={40} color="var(--text-secondary)" style={{ marginBottom: '1rem' }} />
-
-            <p className="font-mono" style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
-
-              No runs yet. Head to Strategy Lab to run your first backtest.
-
-            </p>
-
-          </div>
-
-        )}
-
-
-
-        {!historyLoading && historyItems.length > 0 && (
-
-          <div className="stack gap-sm">
-
-            {historyItems.map((item, i) => (
-
-              <motion.div
-
-                key={item.run_id}
-
-                initial={{ opacity: 0, y: 8 }}
-
-                animate={{ opacity: 1, y: 0 }}
-
-                transition={{ delay: i * 0.05, duration: 0.3 }}
-
-                className="history-card"
-
-                onClick={() => navigate(`/history/${item.run_id}`)}
-
-              >
-
-                <div className="hc-col">
-
-                  <span className="label">RUN ID</span>
-
-                  <span className="value accent">{item.run_id.slice(0, 8)}</span>
-
-                </div>
-
-                <div className="hc-col">
-
-                  <span className="label">ASSET</span>
-
-                  <span className="value">{item.asset}</span>
-
-                </div>
-
-                <div className="hc-col grow">
-
-                  <span className="label">PERIOD</span>
-
-                  <span className="value">{item.start_date} → {item.end_date}</span>
-
-                </div>
-
-                {item.sharpe != null && (
-
-                  <div className="hc-col">
-
-                    <span className="label">SHARPE</span>
-
-                    <span className={`value ${item.sharpe > 0 ? 'pos' : 'neg'}`}>{item.sharpe.toFixed(2)}</span>
-
-                  </div>
-
-                )}
-
-                {item.cagr != null && (
-
-                  <div className="hc-col">
-
-                    <span className="label">CAGR</span>
-
-                    <span className={`value ${item.cagr > 0 ? 'pos' : 'neg'}`}>{(item.cagr * 100).toFixed(1)}%</span>
-
-                  </div>
-
-                )}
-
-                <ChevronRight size={18} color="var(--text-secondary)" />
-
-              </motion.div>
-
-            ))}
-
-          </div>
-
-        )}
-
-      </div>
-
-    </QuantWorkspace>
-
+      )}
+    </Panel>
   )
-
 }
-

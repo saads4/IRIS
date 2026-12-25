@@ -1,28 +1,28 @@
-anthropic>=0.8.0
-python-multipart>=0.0.9
+# API and storage
 fastapi>=0.100.0
 uvicorn>=0.20.0
 pydantic>=2.0.0
-pydantic-settings>=2.0.0
-pandas>=2.1.0
-numpy>=1.26.0
-pyotp>=2.8.0
-smartapi-python>=1.3.6
-arch>=6.0.0
-hmmlearn>=0.3.0
-scipy>=1.11.0
-pykalman>=0.11.0
-statsmodels>=0.14.0
-python-dotenv>=1.0.0
-pytest>=7.0.0
-httpx>=0.24.0
+pydantic-settings>=2.7.0
 sqlmodel>=0.0.16
 sqlalchemy>=2.0.0
-passlib[bcrypt]>=1.7.4
-python-jose[cryptography]>=3.3.0
-email-validator>=2.2.0
-pandas-datareader>=0.10.0
-websocket-client>=1.6.0
-logzero>=1.7.0
-yfinance>=0.2.0
+httpx>=0.24.0
+
+# Market data
+yfinance>=0.2.50
 pyarrow>=14.0.0
+pyotp>=2.8.0
+tzdata>=2024.1
+
+# Quant
+pandas>=2.1.0
+numpy>=1.26.0
+scipy>=1.11.0
+statsmodels>=0.14.0
+arch>=6.0.0
+hmmlearn>=0.3.0
+
+# LLM (only used when ANTHROPIC_API_KEY is set)
+anthropic>=0.40.0
+
+# Tests
+pytest>=7.0.0,<9.1  # 9.2 crashes on Python 3.10.0

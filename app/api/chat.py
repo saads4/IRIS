@@ -1,135 +1,113 @@
-"""
-POST /api/chat — Groq LLM proxy for the IRIS ChatBot.
-
-Accepts a list of messages + optional strategy context.
-Proxies to Groq using the GROQ_API_KEY from server env.
-Falls back to a static helpful response if Groq is not configured.
-"""
+"""POST /chat — the IRIS assistant: an LLM when configured, otherwise built-in answers."""
 from __future__ import annotations
+
+from typing import List, Literal, Optional
+
 from fastapi import APIRouter
-from pydantic import BaseModel
-from typing import Optional, List
-import httpx
-import os
-from app.utils.logger import get_logger
+from pydantic import BaseModel, Field
 
-log = get_logger(__name__)
+from app.llm import complete
+
 router = APIRouter()
-
-_GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 class ChatMessage(BaseModel):
-    role: str   # "user" | "assistant"
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
+
+
+class StrategyContext(BaseModel):
+    prompt: Optional[str] = None
+    asset: Optional[str] = None
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    capital: Optional[float] = None
+    currency: Optional[str] = None
+    rules: Optional[str] = None
+    expert_type: Optional[str] = None
+    trader_sharpe: Optional[float] = None
+    trader_cagr: Optional[float] = None
+    trader_max_dd: Optional[float] = None
+    trade_count: Optional[int] = None
+    expert_sharpe: Optional[float] = None
+    benchmark_name: Optional[str] = None
+    benchmark_sharpe: Optional[float] = None
+    narrative: Optional[str] = None
+
+    @property
+    def has_results(self) -> bool:
+        return self.trader_sharpe is not None
+
+    def results_line(self) -> str:
+        return (f"Sharpe {self.trader_sharpe:.2f}, CAGR {(self.trader_cagr or 0):.1%}, "
+                f"max drawdown {(self.trader_max_dd or 0):.1%}, {self.trade_count or 0} closed trades")
 
 
 class ChatRequest(BaseModel):
-    messages: List[ChatMessage]
-    strategy_context: Optional[dict] = None
+    messages: List[ChatMessage] = Field(min_length=1, max_length=50)
+    strategy_context: Optional[StrategyContext] = None
 
 
 class ChatResponse(BaseModel):
     message: str
 
 
-def _build_system_prompt(ctx: Optional[dict]) -> str:
+def _system_prompt(ctx: Optional[StrategyContext]) -> str:
     parts = [
         "You are IRIS AI, an expert quantitative trading assistant embedded in the IRIS backtesting platform.",
         "You help users understand their trading strategies, interpret performance metrics, and suggest improvements.",
-        "Be concise, precise, and use financial terminology appropriately.",
-        "Keep responses under 300 words.",
+        "Be concise, precise, and use financial terminology appropriately. Keep responses under 300 words.",
+        "Only quote figures given below; if there are none, say the user should run a backtest first.",
     ]
     if ctx:
-        if ctx.get("prompt"):
-            parts.append(f'Current strategy: "{ctx["prompt"]}"')
-        if ctx.get("asset"):
-            parts.append(f'Asset: {ctx["asset"]}, Period: {ctx.get("start_date")} to {ctx.get("end_date")}')
-        if ctx.get("capital"):
-            parts.append(f'Initial capital: ${ctx["capital"]:,}')
-        if ctx.get("expert_type"):
-            parts.append(f'Expert agent: {ctx["expert_type"]}')
-        if ctx.get("trader_sharpe") is not None:
-            parts.append(
-                f'Backtest results — Sharpe: {ctx["trader_sharpe"]:.2f}, '
-                f'CAGR: {ctx.get("trader_cagr", 0)*100:.1f}%, '
-                f'Max DD: {ctx.get("trader_max_dd", 0)*100:.1f}%'
-            )
-        if ctx.get("narrative"):
-            parts.append(f'IRIS narrative: {ctx["narrative"]}')
+        if ctx.prompt:
+            parts.append(f'Current strategy: "{ctx.prompt}"')
+        if ctx.rules:
+            parts.append(f"Rules as executed:\n{ctx.rules}")
+        if ctx.asset:
+            parts.append(f"Asset: {ctx.asset}, period: {ctx.start_date} to {ctx.end_date}")
+        if ctx.capital:
+            parts.append(f"Initial capital: {ctx.capital:,.0f} {ctx.currency or ''}")
+        if ctx.has_results:
+            parts.append(f"Backtest results: {ctx.results_line()}")
+            if ctx.expert_sharpe is not None:
+                parts.append(f"{ctx.expert_type} expert Sharpe: {ctx.expert_sharpe:.2f}")
+            if ctx.benchmark_sharpe is not None:
+                parts.append(f"{ctx.benchmark_name} Sharpe: {ctx.benchmark_sharpe:.2f}")
+        if ctx.narrative:
+            parts.append(f"IRIS narrative: {ctx.narrative}")
     return "\n".join(parts)
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
-    """Proxy chat messages to Groq LLM."""
-
-    groq_key = os.getenv("GROQ_API_KEY", "")
-
-    if not groq_key:
-        # Graceful no-LLM fallback
-        return ChatResponse(message=_static_fallback(req.messages, req.strategy_context))
-
-    system = _build_system_prompt(req.strategy_context)
-
-    payload = {
-        "model": "llama-3.3-70b-versatile",
-        "messages": [
-            {"role": "system", "content": system},
-            *[{"role": m.role, "content": m.content} for m in req.messages[-10:]],
-        ],
-        "max_tokens": 400,
-        "temperature": 0.5,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                _GROQ_URL,
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {groq_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            text = data["choices"][0]["message"]["content"].strip()
-            return ChatResponse(message=text)
-
-    except Exception as e:
-        log.warning(f"[Chat] Groq call failed: {e}")
-        return ChatResponse(message=_static_fallback(req.messages, req.strategy_context))
+def chat(req: ChatRequest):
+    history = [m.model_dump() for m in req.messages[-10:]]
+    reply = complete(_system_prompt(req.strategy_context), history, max_tokens=500, temperature=0.5)
+    return ChatResponse(message=reply or _builtin_answer(req.messages[-1].content, req.strategy_context))
 
 
-def _static_fallback(messages: List[ChatMessage], ctx: Optional[dict]) -> str:
-    """Rule-based response when Groq is unavailable."""
-    last = messages[-1].content.lower() if messages else ""
+_GLOSSARY = [
+    (("sortino",), "Sortino Ratio is like Sharpe but only penalises downside volatility, so upward swings don't count against you."),
+    (("sharpe",), "Sharpe Ratio = (return − risk-free rate) ÷ volatility. IRIS assumes a 4% risk-free rate. Above 1.0 is good, above 2.0 is excellent."),
+    (("calmar",), "Calmar Ratio = CAGR ÷ max drawdown: how much annual return you earned per unit of worst-case loss."),
+    (("drawdown", "risk"), "Max Drawdown is the worst peak-to-trough loss. Closer to zero is better. Read it with Sharpe for a full risk picture."),
+    (("cagr",), "CAGR is the annualised compound growth rate of the portfolio over the backtest period."),
+    (("win rate",), "Win Rate is the share of closed trades that made money. A low win rate can still be profitable if winners are larger than losers."),
+    (("improve", "optimi", "better"), "Things to try: longer or shorter indicator periods, a stop loss or trailing stop, a second entry filter such as RSI, and testing the same rules on other assets and periods to check they aren't overfitted."),
+    (("automate", "deploy", "paper"), "Automate starts a paper-trading deployment: a local simulation that follows your rules on each new daily close, or orders on your Alpaca paper account if its keys are configured. No real money is used."),
+    (("angel", "yfinance", "nse", "data"), "Use the switch in the top bar: Angel One covers NSE/BSE and needs credentials in .env; YFinance covers global markets without any."),
+    (("help", "what can you"), "Ask me about your backtest results, a metric (Sharpe, Sortino, Calmar, CAGR, drawdown, win rate), ways to improve a strategy, or how automation works."),
+]
 
-    if ctx and ctx.get("trader_sharpe") is not None:
-        if any(w in last for w in ["performance", "result", "how", "metric"]):
-            sharpe = ctx.get("trader_sharpe", 0)
-            cagr   = ctx.get("trader_cagr", 0) * 100
-            dd     = ctx.get("trader_max_dd", 0) * 100
-            asset  = ctx.get("asset", "the asset")
-            return (
-                f"Backtest results for **{asset}**:\n"
-                f"• Sharpe Ratio: {sharpe:.2f}\n"
-                f"• CAGR: {cagr:.1f}%\n"
-                f"• Max Drawdown: {dd:.1f}%\n\n"
-                f"{ctx.get('narrative', 'Would you like help interpreting these metrics?')}"
-            )
 
-    if any(w in last for w in ["sharpe", "sortino"]):
-        return "**Sharpe Ratio** = (return − risk-free rate) ÷ volatility. Values >1.0 are good, >2.0 are excellent."
-    if "drawdown" in last or "risk" in last:
-        return "**Max Drawdown** is the worst peak-to-trough loss. Lower is better. Pair it with Sharpe for full risk picture."
-    if "cagr" in last:
-        return "**CAGR** is the annualized compound growth rate of the portfolio over the backtest period."
-    if "help" in last:
-        return "I can help with strategy analysis, performance metrics (Sharpe, CAGR, drawdown), risk assessment, and optimization tips."
-
-    return (
-        "I'm IRIS AI. Run a backtest and ask me about results, risk, or how to improve your strategy. "
-        "Set GROQ_API_KEY in your .env for full AI-powered responses."
-    )
+def _builtin_answer(question: str, ctx: Optional[StrategyContext]) -> str:
+    """Keyword answers for when no LLM is configured or reachable."""
+    q = question.lower()
+    if ctx and ctx.has_results and any(w in q for w in ("perform", "result", "how did", "how is", "summar")):
+        return f"{ctx.asset}: {ctx.results_line()}.\n\n{ctx.narrative or ''}".strip()
+    for words, answer in _GLOSSARY:
+        if any(w in q for w in words):
+            return answer
+    return ("I'm running without a language model, so I can only answer questions about metrics, your latest "
+            "results and how IRIS works. Set GROQ_API_KEY, ANTHROPIC_API_KEY or OPENROUTER_API_KEY in .env "
+            "for full answers.")

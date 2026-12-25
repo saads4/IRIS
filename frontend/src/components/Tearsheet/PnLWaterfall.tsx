@@ -1,43 +1,33 @@
-import { useMemo } from 'react'
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, CartesianGrid } from 'recharts'
-import { useIRISStore } from '../../store/irisStore'
+import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import type { Tearsheet } from '../../api/client'
+import { AXIS_TICK, SERIES, TOOLTIP_STYLE } from '../../lib/theme'
+import Panel from '../Panel'
 
-const COLOR_GAIN = '#00e5c3'
-const COLOR_LOSS = '#ff4466'
-
-export default function PnLWaterfall() {
-  const ts = useIRISStore((s) => s.tearsheet)
-
-  const data = useMemo(() => {
-    if (!ts) return []
-    const trades = ts.trader.trade_log.filter(t => t.side === 'SELL' && t.pnl_pct !== null)
-    if (trades.length === 0) return []
-    return trades.map((t, i) => ({
-      name: `T${i + 1}`,
-      pnl_pct: Number(t.pnl_pct),
-    }))
-  }, [ts])
-
-  if (!ts || data.length === 0) return null
+export default function PnLWaterfall({ tearsheet }: { tearsheet: Tearsheet }) {
+  const data = tearsheet.trader.trade_log
+    .filter((t) => t.pnl_pct != null)
+    .map((t, i) => ({ name: `T${i + 1}`, pnl: Number(t.pnl_pct), date: t.date, reason: t.reason }))
+  if (data.length === 0) return null
 
   return (
-    <div className="iris-card" style={{ padding: '1rem' }}>
-      <div className="card-header" style={{ marginBottom: '0.5rem' }}>
-        <h3 className="font-mono" style={{ fontSize: '0.82rem', color: 'var(--text2)', letterSpacing: '0.08em' }}>P&L Waterfall (per closed trade)</h3>
-      </div>
-      <ResponsiveContainer width="100%" height={220}>
-        <BarChart data={data} margin={{ left: 6, right: 6, top: 4, bottom: 0 }}>
-          <CartesianGrid stroke="var(--border)" vertical={false} />
-          <XAxis dataKey="name" tick={{ fill: 'var(--text2)', fontSize: 10 }} tickLine={false} axisLine={{ stroke: 'var(--border)' }} />
-          <YAxis tick={{ fill: 'var(--text2)', fontSize: 10 }} tickLine={false} axisLine={false} tickFormatter={(v) => `${v.toFixed(1)}%`} />
-          <Tooltip contentStyle={{ background: 'var(--panel)', border: '1px solid var(--border2)', borderRadius: 8 }} formatter={(v) => [`${Number(v).toFixed(2)}%`, 'P&L %']} />
-          <Bar dataKey="pnl_pct" radius={[4,4,0,0]}>
-            {data.map((entry, idx) => (
-              <Cell key={`cell-${idx}`} fill={entry.pnl_pct >= 0 ? COLOR_GAIN : COLOR_LOSS} />
-            ))}
+    <Panel title="P&L per closed trade">
+      <ResponsiveContainer width="100%" height={170}>
+        <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="#1c1c1c" vertical={false} />
+          <XAxis dataKey="name" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: '#444' }} />
+          <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={56} orientation="right" tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
+          <ReferenceLine y={0} stroke="#444" />
+          <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: 'var(--raised)' }} itemStyle={{ color: 'var(--text)' }}
+            formatter={(v) => [`${Number(v).toFixed(2)}%`, 'P&L']}
+            labelFormatter={(label, items) => {
+              const trade = items?.[0]?.payload as (typeof data)[number] | undefined
+              return trade ? `${label} · ${trade.date}${trade.reason ? ` · ${trade.reason}` : ''}` : label
+            }} />
+          <Bar dataKey="pnl" radius={2} maxBarSize={24} isAnimationActive={false}>
+            {data.map((d) => <Cell key={d.name} fill={d.pnl >= 0 ? SERIES.gain : SERIES.loss} />)}
           </Bar>
         </BarChart>
       </ResponsiveContainer>
-    </div>
+    </Panel>
   )
 }

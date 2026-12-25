@@ -1,91 +1,31 @@
 """
-GET /tearsheet/{run_id} — retrieves a stored tearsheet.
-GET /tearsheets        — lists all past runs (summary only).
-Supports both DB persistence and in-memory cache.
+GET /tearsheet/{run_id} — one saved tearsheet.
+GET /tearsheets         — summaries of all past runs, newest first.
 """
+from fastapi import APIRouter, Depends
+from sqlmodel import Session, select
 
-from fastapi import APIRouter, HTTPException, Depends
-from sqlmodel import select, Session
-
-from app.api.auth import get_current_user
-from app.api.strategy import _tearsheets
-from app.utils.logger import get_logger
-from app.models import TearsheetRecord
+from app.api.deps import get_run_or_404
 from app.db import get_session
+from app.models import TearsheetRecord
 
-log = get_logger(__name__)
 router = APIRouter()
 
 
 @router.get("/tearsheet/{run_id}")
-async def get_tearsheet(
-    run_id: str,
-    session: Session = Depends(get_session),
-    current_user = Depends(get_current_user),
-):
-    """Retrieve a full tearsheet by run ID."""
-
-    # ---------- TRY DATABASE ----------
-    ts = session.exec(
-        select(TearsheetRecord).where(TearsheetRecord.run_id == run_id)
-    ).first()
-
-    if ts:
-        return ts.payload
-
-    # ---------- FALLBACK MEMORY ----------
-    ts_mem = _tearsheets.get(run_id)
-
-    if ts_mem:
-        return ts_mem
-
-    raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
+def get_tearsheet(run_id: str, session: Session = Depends(get_session)):
+    return get_run_or_404(session, run_id).payload
 
 
 @router.get("/tearsheets")
-async def list_tearsheets(
-    session: Session = Depends(get_session),
-    current_user = Depends(get_current_user),
-):
-    """List all past run summaries."""
-
-    # ---------- TRY DATABASE ----------
-    try:
-        records = session.exec(
-            select(TearsheetRecord).order_by(TearsheetRecord.created_at.desc())
-        ).all()
-
-        if records:
-            result = []
-            for r in records:
-                result.append({
-                    "run_id": r.run_id,
-                    "asset": r.asset,
-                    "start_date": r.start_date,
-                    "end_date": r.end_date,
-                    "sharpe": r.trader_sharpe,
-                    "cagr": r.trader_cagr,
-                    "max_drawdown": r.trader_max_dd,
-                })
-            return result
-    except Exception as e:
-        log.warning(f"DB history fetch failed: {e}")
-
-    # ---------- FALLBACK MEMORY ----------
-    result = []
-
-    for rid, ts in _tearsheets.items():
-        spec = ts.get("strategy_spec", {})
-        tm = ts.get("trader_metrics", {})
-
-        result.append({
-            "run_id": rid,
-            "asset": spec.get("asset", "?"),
-            "start_date": spec.get("start_date", "?"),
-            "end_date": spec.get("end_date", "?"),
-            "sharpe": tm.get("sharpe"),
-            "cagr": tm.get("cagr"),
-            "max_drawdown": tm.get("max_drawdown"),
-        })
-
-    return result
+def list_tearsheets(session: Session = Depends(get_session)):
+    # Payloads can exceed 1 MB each, so only the summary columns are read.
+    t = TearsheetRecord
+    rows = session.exec(
+        select(t.run_id, t.asset, t.start_date, t.end_date, t.trader_sharpe, t.trader_cagr,
+               t.trader_max_dd, t.created_at).order_by(t.created_at.desc())
+    ).all()
+    return [{
+        "run_id": r[0], "asset": r[1], "start_date": r[2], "end_date": r[3],
+        "sharpe": r[4], "cagr": r[5], "max_drawdown": r[6], "created_at": f"{r[7].isoformat()}Z",
+    } for r in rows]

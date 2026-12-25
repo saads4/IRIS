@@ -3,8 +3,8 @@ Tests for ManagerAgent end-to-end pipeline (mocked).
 """
 import pytest
 import numpy as np
-from unittest.mock import patch, MagicMock
-from app.nlp.schema import AgentResult, StrategySpec, StrategyType
+from unittest.mock import patch
+from app.nlp.schema import AgentResult, RunRequest
 
 
 @pytest.fixture
@@ -43,10 +43,7 @@ def test_manager_run_returns_tearsheet(mock_spec, mock_agent_result, sample_ohlc
                return_value=mock_agent_result):
 
         manager = ManagerAgent()
-        ts = manager.run(
-            prompt="buy on 50-day MA cross above 200-day MA",
-            asset="AAPL",
-        )
+        ts = manager.run(RunRequest(prompt="buy on 50-day MA cross above 200-day MA", asset="AAPL"))
 
     assert isinstance(ts, Tearsheet)
     assert ts.run_id != ""
@@ -66,9 +63,41 @@ def test_manager_run_has_metrics(mock_spec, mock_agent_result, sample_ohlcv):
                return_value=mock_agent_result):
 
         manager = ManagerAgent()
-        ts = manager.run(prompt="test prompt", asset="AAPL")
+        ts = manager.run(RunRequest(prompt="test prompt", asset="AAPL"))
 
     assert ts.trader_metrics is not None
     assert ts.expert_metrics is not None
     assert 0.0 <= ts.trader_metrics.win_rate <= 1.0
     assert ts.trader_metrics.max_drawdown <= 0.0
+
+
+def test_failed_agent_is_retried_once_then_reported(monkeypatch, fake_market):
+    from app.agents.manager import ManagerAgent
+    from app.agents.trader_strategy import TraderStrategyAgent
+    calls = []
+
+    def broken(self, spec):
+        calls.append(1)
+        return AgentResult(agent_name=self.name, error="provider down")
+
+    monkeypatch.setattr(TraderStrategyAgent, "run", broken)
+    with pytest.raises(ValueError, match="provider down"):
+        ManagerAgent().run(RunRequest(prompt="Buy AAPL when RSI < 30", expert_type="trend_following"))
+    assert len(calls) == 2
+
+
+def test_missing_benchmark_is_reported_not_faked(monkeypatch, fake_market):
+    from app.agents.manager import ManagerAgent
+    from app.data import loader
+
+    def no_nifty(ticker, *args, **kwargs):
+        if ticker == "NIFTY50":
+            raise ValueError("no data")
+        return fake_market(ticker, *args, **kwargs)
+
+    monkeypatch.setattr(loader, "load_ohlcv", no_nifty)
+    ts = ManagerAgent().run(RunRequest(
+        prompt="Buy RELIANCE when RSI < 40, sell when RSI > 60", expert_type="trend_following", data_provider="angelone"))
+    assert ts.benchmark_name == "NIFTY 50"
+    assert ts.benchmark_equity == []
+    assert "NIFTY" not in ts.narrative

@@ -1,28 +1,7 @@
 """
-Event-driven data classes: Bar, Order, Fill, Position.
+Data classes used by the simulation: Fill, Position.
 """
-from dataclasses import dataclass, field
-from typing import Optional
-
-
-@dataclass
-class Bar:
-    date: str
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: float
-
-
-@dataclass
-class Order:
-    date: str
-    ticker: str
-    side: str          # "BUY" | "SELL"
-    quantity: float
-    order_type: str = "MARKET"
-    limit_price: Optional[float] = None
+from dataclasses import dataclass
 
 
 @dataclass
@@ -43,7 +22,3 @@ class Position:
     avg_cost: float = 0.0
     unrealised_pnl: float = 0.0
     realised_pnl: float = 0.0
-
-    @property
-    def market_value(self) -> float:
-        return self.quantity * self.avg_cost

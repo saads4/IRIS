@@ -14,6 +14,7 @@ def simulate_gbm_paths(
     n_days: int,
     n_paths: int,
     seed: Optional[int] = 42,
+    dt: float = 1 / 252,
 ) -> np.ndarray:
     """
     Simulate Geometric Brownian Motion paths.
@@ -26,13 +27,13 @@ def simulate_gbm_paths(
     n_days   : number of trading days to simulate
     n_paths  : number of Monte Carlo paths
     seed     : random seed for reproducibility
+    dt       : length of one step in years (default: one trading day)
 
     Returns
     -------
     np.ndarray of shape (n_paths, n_days + 1) — column 0 is S0
     """
     rng = np.random.default_rng(seed)
-    dt = 1 / 252
     drift = (mu - 0.5 * sigma ** 2) * dt
     diffusion = sigma * np.sqrt(dt)
     z = rng.standard_normal((n_paths, n_days))

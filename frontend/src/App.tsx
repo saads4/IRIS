@@ -1,38 +1,40 @@
-import { Routes, Route } from 'react-router-dom'
 import { useEffect } from 'react'
+import { Link, Route, Routes } from 'react-router-dom'
+import AutomateModal from './components/AutomateModal'
 import TopNavigation from './components/TopNavigation'
-import StrategyLab from './pages/StrategyLab'
+import Deployments from './pages/Deployments'
 import History from './pages/History'
 import HistoryDetail from './pages/HistoryDetail'
 import Settings from './pages/Settings'
-import AutomateModal from './components/AutomateModal'
+import StrategyLab from './pages/StrategyLab'
 import { useIRISStore } from './store/irisStore'
 
 export default function App() {
   const checkHealth = useIRISStore((s) => s.checkHealth)
-  const fetchUser = useIRISStore((s) => s.fetchUser)
-  const automateModalOpen = useIRISStore((s) => s.automateModalOpen)
+  const automateTarget = useIRISStore((s) => s.automateTarget)
 
   useEffect(() => {
-    // Run health check and fetch user in parallel on mount
     checkHealth()
-    fetchUser()
     const interval = setInterval(checkHealth, 15000)
     return () => clearInterval(interval)
-  }, [checkHealth, fetchUser])
+  }, [checkHealth])
 
   return (
     <>
       <TopNavigation />
-      <main style={{ flex: 1, paddingBottom: '3rem' }}>
+      <main className="workspace">
         <Routes>
           <Route path="/" element={<StrategyLab />} />
           <Route path="/history" element={<History />} />
           <Route path="/history/:runId" element={<HistoryDetail />} />
+          <Route path="/paper-trading" element={<Deployments />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="*" element={
+            <p>Page not found. <Link to="/" className="amber">Go to the Lab</Link></p>
+          } />
         </Routes>
       </main>
-      {automateModalOpen && <AutomateModal />}
+      {automateTarget && <AutomateModal key={automateTarget.tearsheet.run_id} {...automateTarget} />}
     </>
   )
 }

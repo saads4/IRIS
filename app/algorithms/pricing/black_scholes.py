@@ -76,7 +76,11 @@ def bsm_greeks(
     dict with keys: delta, gamma, theta, vega, rho
     """
     if T <= 0 or sigma <= 0:
-        return {"delta": 1.0 if S > K and option_type == "call" else 0.0,
+        if option_type == "call":
+            delta = 1.0 if S > K else 0.0
+        else:
+            delta = -1.0 if S < K else 0.0
+        return {"delta": delta,
                 "gamma": 0.0, "theta": 0.0, "vega": 0.0, "rho": 0.0}
 
     d1, d2 = _d1_d2(S, K, T, r, sigma)
@@ -97,9 +101,7 @@ def bsm_greeks(
     vega = float(S * pdf_d1 * sqrt_T * 0.01)
 
     # Theta — per calendar day
-    theta_common = -(S * pdf_d1 * sigma) / (2 * sqrt_T) - r * K * disc
     if option_type == "call":
-        theta = float((theta_common - r * K * disc * (norm.cdf(d2) - 1)) / 365)
         theta = float(-(S * pdf_d1 * sigma / (2 * sqrt_T) + r * K * disc * norm.cdf(d2)) / 365)
     else:
         theta = float(-(S * pdf_d1 * sigma / (2 * sqrt_T) - r * K * disc * norm.cdf(-d2)) / 365)

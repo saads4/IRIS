@@ -22,9 +22,6 @@ from app.utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# Known Indian stock exchange suffixes in the original ticker
-_INDIAN_EXCHANGES = {"NSE", "BSE"}
-
 # Indian indices that have special Yahoo Finance symbols
 _INDEX_MAP: dict[str, str] = {
     "NIFTY":     "^NSEI",
@@ -69,30 +66,24 @@ def _build_yf_symbol(ticker: str, exchange: str) -> str:
 
 
 def _download(yf_symbol: str, start: str, end: str, interval: str) -> pd.DataFrame:
-    """Internal helper: download + normalize one yfinance symbol."""
-    import yfinance as yf  # noqa: PLC0415
+    """Download and normalise one symbol. `end` is inclusive."""
+    import yfinance as yf
 
-    df = yf.download(
-        yf_symbol,
-        start=start,
-        end=end,
-        interval=interval,
-        auto_adjust=True,
-        progress=False,
-    )
-
+    # Ticker.history is used instead of yf.download because the latter keeps
+    # results in module globals and mixes them up between agent threads.
+    ticker = yf.Ticker(yf_symbol)
+    last_day = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    try:
+        df = ticker.history(start=start, end=last_day, interval=interval, auto_adjust=True)
+    except AttributeError:
+        return pd.DataFrame()       # yfinance's own failure mode for unknown symbols
     if df is None or df.empty:
         return pd.DataFrame()
 
-    # Flatten multi-level columns (yfinance >= 0.2 sometimes returns them)
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    needed = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in df.columns]
-    df = df[needed].copy()
-    df.index = pd.to_datetime(df.index)
-    df = df.sort_index()
-    df.dropna(inplace=True)
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna().sort_index()
+    df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+    df.index.name = "Date"
+    df.attrs["currency"] = (ticker.history_metadata or {}).get("currency") or "USD"
     return df
 
 
@@ -122,13 +113,6 @@ def fetch_yfinance(
     -------
     DataFrame with columns [Open, High, Low, Close, Volume], DatetimeIndex
     """
-    try:
-        import yfinance  # noqa: F401
-    except ImportError:
-        raise EnvironmentError(
-            "yfinance is not installed. Run: pip install yfinance"
-        )
-
     yf_symbol = _build_yf_symbol(ticker, exchange)
     log.info(f"[yfinance] Fetching {yf_symbol} ({start} -> {end})")
 
@@ -155,90 +139,45 @@ def fetch_yfinance(
     return df
 
 
-def fetch_quote_yfinance(ticker: str, exchange: str = "AUTO") -> dict:
-    """
-    Fetch the latest available quote data for a symbol from Yahoo Finance.
+def _quote(yf_symbol: str) -> dict | None:
+    import yfinance as yf
 
-    Parameters
-    ----------
-    ticker   : symbol (e.g. RELIANCE, AAPL, SPY)
-    exchange : 'NSE', 'BSE', or 'AUTO' (tries smart detection)
-
-    Returns
-    -------
-    dict with keys: symbol, exchange, ltp, open, high, low, close, volume,
-                    provider, yf_symbol
-    """
     try:
-        import yfinance as yf
-    except ImportError:
-        raise EnvironmentError(
-            "yfinance is not installed. Run: pip install yfinance"
-        )
-
-    yf_symbol = _build_yf_symbol(ticker, exchange)
-    log.info(f"[yfinance] Fetching quote for {yf_symbol}")
-
-    yf_ticker_obj = yf.Ticker(yf_symbol)
-    info = yf_ticker_obj.fast_info
-
-    # fast_info attributes vary by yfinance version — be defensive
-    def _get(*attrs: str) -> float:
-        for attr in attrs:
-            val = getattr(info, attr, None)
-            if val is not None:
-                try:
-                    return float(val)
-                except (TypeError, ValueError):
-                    pass
-        return 0.0
-
-    ltp        = _get("last_price", "regularMarketPrice")
-    open_      = _get("open", "regularMarketOpen")
-    high       = _get("day_high", "regularMarketDayHigh")
-    low        = _get("day_low", "regularMarketDayLow")
-    prev_close = _get("previous_close", "regularMarketPreviousClose")
-
-    volume_raw = getattr(info, "last_volume", None) or getattr(info, "regularMarketVolume", None)
-    volume: int = int(volume_raw) if volume_raw is not None else 0
-
-    # If yf_symbol failed (AUTO mode), try with .NS suffix
-    if ltp == 0 and exchange.upper() == "AUTO" and "." not in ticker:
-        ns_sym = f"{ticker}.NS"
-        log.info(f"[yfinance] Quote retrying with {ns_sym}")
-        yf_ticker_obj2 = yf.Ticker(ns_sym)
-        info2 = yf_ticker_obj2.fast_info
-        ltp2 = _get.__func__(  # type: ignore[attr-defined]
-            *["last_price", "regularMarketPrice"]
-        ) if False else 0.0
-        # Simple retry
-        for attr in ("last_price", "regularMarketPrice"):
-            v = getattr(info2, attr, None)
-            if v:
-                try:
-                    ltp2 = float(v)
-                    break
-                except (TypeError, ValueError):
-                    pass
-        if ltp2 > 0:
-            yf_symbol = ns_sym
-            info = info2
-            ltp = ltp2
-            open_      = _get("open", "regularMarketOpen")
-            high       = _get("day_high", "regularMarketDayHigh")
-            low        = _get("day_low", "regularMarketDayLow")
-            prev_close = _get("previous_close", "regularMarketPreviousClose")
-
+        info = yf.Ticker(yf_symbol).fast_info
+        price = info.last_price
+    except Exception:
+        return None                 # fast_info raises assorted errors for unknown symbols
+    if not price:
+        return None
     return {
-        "symbol":    ticker,
-        "exchange":  exchange,
-        "token":     "N/A",   # yfinance has no token concept
-        "ltp":       ltp,
-        "open":      open_,
-        "high":      high,
-        "low":       low,
-        "close":     prev_close,
-        "volume":    volume,
-        "provider":  "yfinance",
-        "yf_symbol": yf_symbol,
+        "ltp": float(price),
+        "open": float(info.open or 0),
+        "high": float(info.day_high or 0),
+        "low": float(info.day_low or 0),
+        "close": float(info.previous_close or 0),
+        "volume": int(info.last_volume or 0),
+        "currency": info.currency,
     }
+
+
+def fetch_quote_yfinance(ticker: str, exchange: str = "AUTO") -> dict:
+    """Latest quote. With exchange="AUTO", an unknown bare symbol is retried on NSE."""
+    symbol = _build_yf_symbol(ticker, exchange)
+    candidates = [symbol]
+    if exchange.upper() == "AUTO" and symbol == ticker and "." not in ticker and not ticker.startswith("^"):
+        candidates.append(f"{ticker}.NS")
+    for candidate in candidates:
+        if quote := _quote(candidate):
+            return {"symbol": ticker, "exchange": exchange, "provider": "yfinance",
+                    "yf_symbol": candidate, **quote}
+    raise ValueError(f"No quote found for '{ticker}'")
+
+
+def search_yfinance(query: str, limit: int = 20) -> list[dict]:
+    import yfinance as yf
+
+    return [
+        {"symbol": q["symbol"], "exchange": q.get("exchDisp") or q.get("exchange", ""),
+         "name": q.get("longname") or q.get("shortname") or q["symbol"]}
+        for q in yf.Search(query, max_results=limit, news_count=0).quotes if q.get("symbol")
+    ]

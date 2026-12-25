@@ -1,33 +1,17 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig(({ mode }) => {
-  // Load env vars so VITE_BACKEND_PORT can override the proxy target
   const env = loadEnv(mode, process.cwd(), '')
-  const backendPort = env.VITE_BACKEND_PORT || '8000'
-  const backendTarget = `http://localhost:${backendPort}`
+  // VITE_BACKEND_URL is used by Docker, where the backend is another host.
+  const target = env.VITE_BACKEND_URL || `http://127.0.0.1:${env.VITE_BACKEND_PORT || '8000'}`
+  // The app calls relative URLs; Vite forwards them to the backend.
+  const proxy = { '/api': target, '/health': target }
 
   return {
-    plugins: [react()],
-    server: {
-      port: 5173,
-      // Proxy all /api and /auth requests to the backend.
-      // This means the frontend never hardcodes a backend URL — it uses
-      // relative paths (/api/...) and Vite forwards them automatically.
-      proxy: {
-        '/api': {
-          target: backendTarget,
-          changeOrigin: true,
-        },
-        '/auth': {
-          target: backendTarget,
-          changeOrigin: true,
-        },
-        '/health': {
-          target: backendTarget,
-          changeOrigin: true,
-        },
-      },
-    },
+    plugins: [react(), tailwindcss()],
+    server: { port: 5173, proxy },
+    preview: { port: 5173, proxy },
   }
 })

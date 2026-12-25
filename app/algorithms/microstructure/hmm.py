@@ -3,8 +3,12 @@ Hidden Markov Model for market regime detection.
 Provides: RegimeHMM
 """
 from __future__ import annotations
+import logging
+
 import numpy as np
-from typing import Optional, Tuple
+
+# hmmlearn logs a warning for every short window that stops early
+logging.getLogger("hmmlearn").setLevel(logging.ERROR)
 
 
 class RegimeHMM:
@@ -19,6 +23,9 @@ class RegimeHMM:
     n_iter     : maximum EM iterations for hmmlearn
     random_state : for reproducibility
     """
+
+    BULL = 0    # labels returned by predict()
+    BEAR = 1
 
     def __init__(
         self,
@@ -42,16 +49,30 @@ class RegimeHMM:
         """
         returns = np.asarray(returns, dtype=float)
         returns = returns[np.isfinite(returns)]
+        # hmmlearn's variance prior assumes data of order 1; on raw daily returns
+        # it would drown the signal and the two regimes would never separate.
+        self._scale = 1 / max(returns.std(), 1e-8)
+        returns = returns * self._scale
         X = returns.reshape(-1, 1)
 
         try:
             from hmmlearn import hmm as hmmlearn_hmm
             model = hmmlearn_hmm.GaussianHMM(
                 n_components=self.n_states,
-                covariance_type="full",
+                covariance_type="diag",
                 n_iter=self.n_iter,
                 random_state=self.random_state,
+                init_params="",
             )
+            # Seed from sorted return buckets: deterministic, and far faster
+            # than hmmlearn's default k-means for one-dimensional data.
+            buckets = np.array_split(np.sort(returns), self.n_states)
+            stay = 0.9
+            move = (1 - stay) / max(self.n_states - 1, 1)
+            model.startprob_ = np.full(self.n_states, 1 / self.n_states)
+            model.transmat_ = np.full((self.n_states, self.n_states), move) + np.eye(self.n_states) * (stay - move)
+            model.means_ = np.array([[b.mean()] for b in buckets])
+            model.covars_ = np.full((self.n_states, 1), max(returns.var(), 1e-8))
             model.fit(X)
             self._model = model
             self._use_hmmlearn = True
@@ -59,7 +80,6 @@ class RegimeHMM:
             # Fallback: simple 2-state estimation via k-means-like split
             self._fit_simple(returns)
 
-        self._returns = returns
         return self
 
     def _fit_simple(self, returns: np.ndarray) -> None:
@@ -83,9 +103,9 @@ class RegimeHMM:
 
         Returns
         -------
-        1-D integer array of state labels (0 or 1)
+        1-D integer array of state labels (RegimeHMM.BULL or RegimeHMM.BEAR)
         """
-        returns = np.asarray(returns, dtype=float)
+        returns = np.asarray(returns, dtype=float) * self._scale
         X = returns.reshape(-1, 1)
 
         if self._use_hmmlearn and self._model is not None:
@@ -116,7 +136,7 @@ class RegimeHMM:
         for s in range(self.n_states):
             mask = states == s
             r_s = returns[mask]
-            label = "bull" if s == 0 else "bear"
+            label = "bull" if s == self.BULL else "bear"
             result[label] = {
                 "count": int(np.sum(mask)),
                 "pct": round(float(np.mean(mask)) * 100, 1),

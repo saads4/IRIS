@@ -2,9 +2,6 @@
 Portfolio: tracks cash, positions, P&L.
 """
 from app.engine.event import Position, Fill
-from app.utils.logger import get_logger
-
-log = get_logger(__name__)
 
 
 class Portfolio:
@@ -17,8 +14,8 @@ class Portfolio:
 
     @property
     def equity(self) -> float:
-        pos_value = sum(p.quantity * p.avg_cost for p in self.positions.values())
-        return self.cash + pos_value
+        """Equity with open positions valued at cost."""
+        return self.mark_to_market({})
 
     def mark_to_market(self, prices: dict[str, float]) -> float:
         total = self.cash
@@ -54,12 +51,6 @@ class Portfolio:
 
         self.total_commission += fill.commission
         self.total_slippage += fill.slippage
-
-    def position_pnl_pct(self, ticker: str, current_price: float) -> float:
-        pos = self.positions.get(ticker)
-        if pos is None or pos.avg_cost == 0 or pos.quantity == 0:
-            return 0.0
-        return (current_price - pos.avg_cost) / pos.avg_cost
 
     def in_position(self, ticker: str) -> bool:
         pos = self.positions.get(ticker)

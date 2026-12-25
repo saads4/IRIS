@@ -14,11 +14,11 @@ A trader types a strategy in natural language:
 
 IRIS automatically:
 
-1. **Parses** the intent using an LLM (Groq / Anthropic / OpenRouter)
+1. **Parses** the intent using an LLM (Groq / Anthropic / OpenRouter), or a built-in rule parser when no key is set
 2. **Simulates** a realistic historical backtest with friction modelling (commission, slippage)
 3. **Benchmarks** against a domain-expert algorithm (GARCH, Kalman Filter, Black-Scholes, etc.)
 4. **Returns** a clean tearsheet — equity curve, Sharpe ratio, max drawdown, win rate
-5. **Optionally automates** the winning strategy for live deployment
+5. **Optionally automates** the strategy with paper trading: a local simulation or your Alpaca paper account
 
 ---
 
@@ -31,12 +31,12 @@ IRIS supports two data source modes, switchable instantly from the **top navigat
 | **Markets** | Indian NSE / BSE | Global — US, EU, Indian via .NS |
 | **Examples** | `RELIANCE`, `INFY`, `NIFTY50` | `AAPL`, `SPY`, `TSLA`, `RELIANCE` |
 | **Auth** | API key + TOTP required | Free, no credentials needed |
-| **Data latency** | Real-time | 15-min delayed |
+| **Benchmark** | NIFTY 50 | SPY |
 | **Best for** | Indian market strategies | US / global strategies |
 
 ### Switching modes
 
-Click the **Angel One ↔ YFinance** toggle in the top navigation bar. The mode is remembered in your browser across sessions. All pipeline runs — including expert agents, benchmark fetches, and quote lookups — automatically use the selected provider.
+Click the **Angel One ↔ YFinance** toggle in the top navigation bar. The mode is remembered in your browser across sessions. Runs, expert agents, and benchmarks all use the selected provider.
 
 ### Symbol conventions
 
@@ -66,13 +66,12 @@ D2 --> E
 E --> F[Comparator Agent]
 F --> M
 
-M --> G[Automator Agent]
+M --> G[Automator\nSimulation / Alpaca paper]
 M --> |Tearsheet + Narrative| B
 
 subgraph DataLayer [Data Layer]
   P1[Angel One SmartAPI\nNSE / BSE]
   P2[yfinance\nUS / Global]
-  P3[Stooq Fallback]
   Cache[(Parquet Cache\n24h TTL)]
 end
 
@@ -90,8 +89,7 @@ The central brain of IRIS. Responsible for:
 - **NLP parsing** of the trader's plain-English strategy prompt via LLM
 - **Task allocation** — dispatches jobs to the Trader Strategy Agent and selects the appropriate Expert Agent based on strategy type
 - **Result synthesis** — translates the Comparator's tearsheet into plain English narrative
-- **Loop control** — accepts iteration requests (*"what if I lower the stop-loss to 3%?"*)
-- **Automator trigger** — calls the Automator if the trader approves a strategy
+- **Automation** — hands an approved strategy to the Automator
 
 ### 2. Trader Strategy Agent
 
@@ -103,15 +101,15 @@ Executes the trader's strategy exactly as parsed:
 
 ### 3. Expert Agents
 
-Six domain-specialist agents act as independent benchmarks. The Manager selects the right one based on strategy type:
+Six domain-specialist agents act as independent benchmarks. Pick one in the form, or let Auto-fill choose from your description. Each one trades the same period with the same costs as your strategy:
 
 | Agent | Domain | Algorithms |
 |---|---|---|
-| **Risk Analysis** | Risk modelling & stress testing | Monte Carlo GBM, GARCH(1,1), EGARCH |
+| **Risk Analysis** | Risk modelling & stress testing | Volatility targeting with GARCH(1,1), EGARCH, Monte Carlo range |
 | **Derivatives & Pricing** | Options & structured products | Black-Scholes-Merton, Binomial Tree (CRR) |
 | **Portfolio Construction** | Asset allocation & weight optimisation | Mean-Variance Optimisation (SLSQP), Black-Litterman |
 | **Alpha & Signal Research** | Excess return & signal generation | Kalman Filter, Statistical Arbitrage / Pairs Trading |
-| **Fixed Income & Rates** | Bond pricing & rate risk | Duration & Convexity, Vasicek Short-Rate Model |
+| **Fixed Income & Rates** | Bond pricing & rate risk | Duration & Convexity, Vasicek Short-Rate Model (60% of its curve is a simulated rate path) |
 | **Market Microstructure** | Execution quality & order flow | HMM Regime Detection, VWAP/TWAP Scheduling |
 
 ### 4. Verifier Agent
@@ -119,19 +117,26 @@ Six domain-specialist agents act as independent benchmarks. The Manager selects 
 Quality gate between simulation and comparison:
 
 - Cross-checks both Trader and Expert outputs against original requirements
-- Returns tasks to responsible agents for revision if output is incomplete or inconsistent
+- Has the responsible agent run again if its output is incomplete or inconsistent
 
 ### 5. Comparator Agent
 
 Side-by-side performance evaluation:
 
 - Aligns equity curves to a common date index
-- Fetches SPY / benchmark equity for three-way comparison
+- Fetches the market benchmark (SPY or NIFTY 50) for three-way comparison
 - Produces the unified **performance tearsheet**
 
-### 6. Automator Agent
+### 6. Automator
 
-Live deployment handler — implements the approved strategy into the live trading pipeline.
+Follows a strategy forward from the day you deploy it. Rules are checked once per completed daily bar.
+
+| Mode | What it does |
+|---|---|
+| **Local simulation** | Simulated cash and fills at the next open. Works for your strategy and most experts. |
+| **Alpaca paper account** | Sends orders to your Alpaca **paper** account. Needs `ALPACA_API_KEY` and `ALPACA_SECRET_KEY`; US stocks and your own strategy only. |
+
+IRIS never trades real money: the Alpaca host is fixed to the paper API. Active deployments update every `AUTOMATION_SYNC_MINUTES` while the backend is running, and catch up after downtime. View, sync and stop them on the **Paper Trading** page.
 
 ---
 
@@ -147,7 +152,7 @@ Live deployment handler — implements the approved strategy into the live tradi
 | **Calmar Ratio** | CAGR / Max Drawdown |
 | **Win Rate** | Percentage of profitable trades |
 | **Volatility** | Annualised standard deviation of returns |
-| **Trade Count** | Total number of trades executed |
+| **Closed Trades** | Number of trades closed |
 
 ---
 
@@ -158,93 +163,37 @@ Live deployment handler — implements the approved strategy into the live tradi
 | **LLM / NLP** | Groq (LLaMA 3.3 70B) · Anthropic (Claude) · OpenRouter |
 | **Agent Orchestration** | Custom multi-agent loop with parallel `ThreadPoolExecutor` |
 | **Backtesting Engine** | Custom Python engine with friction modelling |
-| **Data — Indian markets** | Angel One SmartAPI (real-time NSE/BSE) |
+| **Data — Indian markets** | Angel One SmartAPI (NSE/BSE) |
 | **Data — Global markets** | yfinance (US, EU, Indian .NS/.BO) |
-| **Data — Fallback** | Stooq via pandas-datareader |
 | **Caching** | Parquet files (pyarrow, 24h TTL) |
-| **Algorithms** | NumPy · SciPy · pandas · arch (GARCH) · hmmlearn · pykalman · statsmodels |
+| **Algorithms** | NumPy · SciPy · pandas · arch (GARCH) · hmmlearn · statsmodels |
 | **API Layer** | FastAPI + SQLModel + SQLite |
-| **Frontend** | React 18 + TypeScript + Vite + Zustand + Recharts |
-| **Auth** | JWT (python-jose) + bcrypt |
+| **Frontend** | React 19 + TypeScript + Vite + Zustand + Recharts |
 | **Deployment** | Docker Compose |
 
 ---
 
 ## Getting Started
 
-### Prerequisites
-
-- Python 3.10+
-- Node.js 18+
-- Git
-
-### 1. Clone
-
-```bash
-git clone <your-repo-url> iris
-cd iris
-```
-
-### 2. Backend setup
+Needs Python 3.10+ and Node.js 20.19+ or 22.12+.
 
 ```bash
 python -m venv venv
-
-# Windows
-venv\Scripts\activate
-
-# macOS / Linux
-source venv/bin/activate
-
+venv\Scripts\activate            # macOS / Linux: source venv/bin/activate
 pip install -r requirements.txt
-```
+cp .env.example .env              # optional: add keys
+uvicorn app.main:app --port 8000
 
-### 3. Configure environment
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` with your keys:
-
-```env
-# Required for LLM narrative (pick at least one)
-GROQ_API_KEY=<your-groq-key>
-OPENROUTER_API_KEY=<your-openrouter-key>
-
-# Angel One SmartAPI (required for Angel One mode)
-# Get from: https://smartapi.angelbroking.com/
-ANGELONE_API_KEY=
-ANGELONE_CLIENT_ID=
-ANGELONE_PASSWORD=
-ANGELONE_TOTP_SECRET=
-
-# Auth
-JWT_SECRET=changeme-in-production
-admin_email=admin@iris.local
-admin_password=ChangeMe123!
-```
-
-> **YFinance mode** requires **no API keys** — it works out of the box.
-> **Angel One mode** requires all four `ANGELONE_*` credentials.
-
-### 4. Start the backend
-
-```bash
-uvicorn app.main:app --reload --port 8000
-```
-
-Verify: `http://localhost:8000/health` → `{"status": "ok", "version": "0.2.0"}`
-
-### 5. Start the frontend
-
-```bash
+# in a second terminal
 cd frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` and log in with `admin@iris.local` / `ChangeMe123!`.
+Open `http://localhost:5173` and choose **YFinance** in the top bar: it needs no keys.
+See [RUN_LOCAL.md](RUN_LOCAL.md) for configuration, tests, Docker and troubleshooting.
+
+> IRIS has no login. Keep it on your own machine or behind your own access control.
 
 ---
 
@@ -256,12 +205,6 @@ Open `http://localhost:5173` and log in with `admin@iris.local` / `ChangeMe123!`
 Buy AAPL when the 20-day SMA crosses above the 50-day SMA and RSI(14) < 60.
 Sell when price closes below the 20-day SMA or RSI > 70.
 Use 10 bps commission, 5 bps slippage, capital $100,000.
-```
-
-```
-Pairs trade: go long MSFT, short GOOGL when the spread
-exceeds 2 standard deviations from its 60-day mean.
-Date range: 2020-01-01 to 2024-12-31.
 ```
 
 ### Angel One mode (Indian markets)
@@ -280,19 +223,23 @@ Exit on 3% trailing stop. Date range: 2021-01-01 to 2024-12-31.
 
 ## API Reference
 
+Interactive docs: `http://localhost:8000/docs`.
+
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/run` | Full pipeline: parse → backtest → narrate |
-| `POST` | `/api/parse` | Parse strategy to structured spec only |
-| `POST` | `/api/backtest` | Alias for `/api/run` (auth-scoped) |
+| `POST` | `/api/run` | Full pipeline: parse → backtest → narrate (`/api/backtest` is an alias) |
+| `POST` | `/api/parse` | Parse a strategy without running it |
+| `GET` | `/api/tearsheets` | List past runs |
 | `GET` | `/api/tearsheet/{run_id}` | Fetch a past tearsheet |
-| `GET` | `/api/tearsheets` | List all past runs |
-| `POST` | `/api/automate/{run_id}` | Deploy a strategy |
-| `GET` | `/api/quote/{symbol}` | Real-time quote (`?provider=angelone\|yfinance`) |
+| `GET` | `/api/automation/modes` | Which automation modes are configured |
+| `POST` | `/api/automate/{run_id}` | Deploy: `{"mode": "simulation" \| "alpaca_paper", "use_expert": false}` |
+| `POST` | `/api/automate/strategy` | Deploy a strategy spec without a run |
+| `GET` | `/api/deployments`, `/api/deployments/{id}` | List deployments, or fetch one with its trades |
+| `POST` | `/api/deployments/{id}/sync`, `/stop` | Re-evaluate now, or stop |
+| `POST` | `/api/chat` | Ask the IRIS assistant |
+| `GET` | `/api/quote/{symbol}` | Latest quote (`?provider=angelone\|yfinance`) |
 | `GET` | `/api/symbols/search` | Search symbols (`?provider=angelone\|yfinance`) |
 | `GET` | `/health` | Health check |
-| `POST` | `/auth/login` | Authenticate, receive JWT |
-| `GET` | `/auth/me` | Get current user |
 
 ### `/api/run` request body
 
@@ -308,11 +255,11 @@ Exit on 3% trailing stop. Date range: 2021-01-01 to 2024-12-31.
   "max_position_pct": 1.0,
   "monte_carlo_paths": 1000,
   "expert_type": "risk_analysis",
-  "data_provider": "yfinance",
-  "groq_api_key": "<optional-override>"
+  "data_provider": "yfinance"
 }
 ```
 
+Only `prompt` is required. Fields you send win over settings found in the prompt; fields you leave out are read from it.
 `data_provider` accepts `"angelone"` (default) or `"yfinance"`.
 
 ---
@@ -320,67 +267,25 @@ Exit on 3% trailing stop. Date range: 2021-01-01 to 2024-12-31.
 ## Project Structure
 
 ```
-iris/
-├── app/
-│   ├── agents/              # All agent implementations
-│   │   ├── manager.py       # Orchestrator
-│   │   ├── trader_strategy.py
-│   │   ├── verifier.py
-│   │   ├── comparator.py
-│   │   ├── automator.py
-│   │   └── expert/          # 6 domain expert agents
-│   ├── api/                 # FastAPI routers
-│   │   ├── strategy.py      # /run, /parse
-│   │   ├── backtest.py      # /backtest
-│   │   ├── market.py        # /quote, /symbols/search
-│   │   ├── tearsheet.py     # /tearsheet, /tearsheets
-│   │   ├── automator.py     # /automate
-│   │   ├── chat.py          # /chat (LLM proxy)
-│   │   └── auth.py          # /auth/login, /auth/me
-│   ├── data/
-│   │   ├── loader.py        # Unified provider router
-│   │   ├── cache.py         # Parquet TTL cache
-│   │   └── providers/
-│   │       ├── angelone.py  # Angel One SmartAPI
-│   │       └── yfinance_provider.py  # Yahoo Finance
-│   ├── algorithms/          # Quant algorithm library
-│   ├── nlp/                 # LLM parser + prompts + schema
-│   ├── engine/              # Backtest runner
-│   ├── tearsheet/           # Tearsheet builder + metrics
-│   ├── config.py
-│   ├── db.py
-│   ├── models.py
-│   └── main.py
-├── frontend/
-│   └── src/
-│       ├── components/
-│       │   ├── TopNavigation.tsx   # Mode toggle (Angel One / YFinance)
-│       │   ├── StrategyInputPanel.tsx
-│       │   ├── ChatBot.tsx
-│       │   └── Tearsheet/
-│       ├── pages/
-│       ├── store/
-│       │   └── irisStore.ts        # Zustand store (dataProvider state)
-│       └── api/client.ts
-├── requirements.txt
-├── .env.example
-├── docker-compose.yml
-└── README.md
+app/
+├── agents/        # Manager, trader, verifier, comparator, and expert/ (domain agents)
+├── algorithms/    # Quant library: risk, pricing, portfolio, alpha, fixed income, microstructure
+├── api/           # FastAPI routers
+├── automation/    # Paper trading: local simulation and Alpaca paper account
+├── data/          # Loader, parquet cache, Angel One and yfinance providers
+├── engine/        # Indicators and the event-driven backtest
+├── nlp/           # LLM parser, built-in rule parser, schemas, prompts
+├── signals/       # Indicator functions
+├── tearsheet/     # Metrics and tearsheet builder
+└── main.py
+frontend/src/
+├── api/           # Typed API client
+├── components/    # Lab form, pipeline, chat, automate dialog, Tearsheet/
+├── pages/         # Strategy Lab, History, Paper Trading, Settings
+└── store/         # Zustand store
+scripts/           # seed_cache.py (pre-download data), benchmark.py (algorithm timings)
+tests/
 ```
-
----
-
-## Troubleshooting
-
-| Issue | Fix |
-|---|---|
-| **Angel One: "credentials not configured"** | Add all four `ANGELONE_*` keys to `.env` and restart the backend |
-| **yfinance: no data for symbol** | Use bare symbol for US (`AAPL`), bare for Indian (`RELIANCE` auto-adds `.NS`) |
-| **Charts empty after run** | Hard-refresh (`Ctrl+Shift+R`). Check backend logs. |
-| **Auth fails** | Ensure backend is on port 8000 and `VITE_API_BASE=http://localhost:8000` in `frontend/.env` |
-| **Port already in use** | Change `--port 8001` and update `VITE_API_BASE` in `frontend/.env` |
-| **Cache write errors** | Run `pip install pyarrow` in your venv |
-| **Unicode log errors on Windows** | Set `PYTHONUTF8=1` in your shell or use `chcp 65001` |
 
 ---
 
@@ -389,11 +294,10 @@ iris/
 - [x] Dual data source modes (Angel One + yfinance) with UI toggle
 - [x] 6 domain expert agents with real quant algorithms
 - [x] LLM narrative generation (Groq / Anthropic / OpenRouter)
-- [x] JWT authentication + user management
 - [x] Strategy history with persistent tearsheets (SQLite)
 - [x] AI chat assistant with market context
-- [ ] Multi-asset portfolio backtesting
-- [ ] Live paper trading integration
+- [ ] Multi-asset portfolio backtesting, including pairs trades
+- [x] Paper trading (local simulation and Alpaca paper account)
 - [ ] Strategy versioning and A/B comparison
 - [ ] Conversational iteration ("what if I tighten the stop-loss?")
 - [ ] Sentiment signal ingestion (news, earnings)
@@ -404,4 +308,4 @@ iris/
 
 ## License
 
-MIT License. See `LICENSE` for details.
+MIT License.

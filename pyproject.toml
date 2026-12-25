@@ -1,39 +1,22 @@
 [project]
 name = "iris"
-version = "0.1.0"
+version = "0.3.0"
 description = "Intelligent Reasoning & Inferential Simulator"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = [
-    "anthropic",
-    "fastapi",
-    "uvicorn",
-    "pydantic",
-    "pydantic-settings",
-    "pandas",
-    "numpy",
-    "smartapi-python",
-    "pyotp",
-    "websocket-client",
-    "logzero",
-    "arch",
-    "hmmlearn",
-    "scipy",
-    "pykalman",
-    "statsmodels",
-    "python-dotenv",
-    "python-multipart",
-]
+dynamic = ["dependencies"]
 
-[project.optional-dependencies]
-dev = [
-    "pytest",
-    "httpx",
-]
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["app*"]
 
 [tool.pytest.ini_options]
-minversion = "6.0"
+minversion = "7.0"
 addopts = "-ra -q"
-testpaths = [
-    "tests",
-]
+testpaths = ["tests"]

@@ -20,16 +20,19 @@ class VerifierAgent:
         def _check(result: AgentResult) -> list[str]:
             errs = []
             if result.error:
-                errs.append(f"{result.agent_name}: agent returned error — {result.error}")
+                errs.append(f"{result.agent_name}: {result.error}")
                 return errs
             if not result.equity_curve:
                 errs.append(f"{result.agent_name}: equity curve is empty")
                 return errs
+            if len(result.dates) != len(result.equity_curve):
+                errs.append(f"{result.agent_name}: {len(result.equity_curve)} equity points "
+                            f"for {len(result.dates)} dates")
             eq = np.array(result.equity_curve, dtype=float)
             if np.any(~np.isfinite(eq)):
                 errs.append(f"{result.agent_name}: equity curve contains NaN/Inf")
             if len(eq) < 10:
-                errs.append(f"{result.agent_name}: too few data points ({len(eq)})")
+                errs.append(f"{result.agent_name}: too few data points ({len(eq)}); choose a longer period")
             if eq[0] <= 0:
                 errs.append(f"{result.agent_name}: non-positive starting equity")
             return errs
@@ -37,8 +40,10 @@ class VerifierAgent:
         trader_issues = _check(trader)
         expert_issues = _check(expert)
 
-        issues.extend(trader_issues)
-        issues.extend(expert_issues)
+        if trader.error and trader.error == expert.error:
+            issues.append(trader.error)  # one shared cause, e.g. no price data
+        else:
+            issues.extend(trader_issues + expert_issues)
 
         if trader_issues and not expert_issues:
             agent_to_retry = trader.agent_name

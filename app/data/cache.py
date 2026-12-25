@@ -3,6 +3,7 @@ Disk-based Parquet cache with TTL for OHLCV data.
 Provides: DataCache
 """
 from __future__ import annotations
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -41,19 +42,19 @@ class DataCache:
     # Internal helpers
     # ------------------------------------------------------------------
     def _key_path(self, ticker: str, start: str, end: str) -> Path:
-        safe = ticker.replace("/", "_").replace("\\", "_")
+        safe = re.sub(r"[^A-Za-z0-9.&=^_-]", "_", ticker)
         return self.cache_dir / f"{safe}_{start}_{end}.parquet"
 
     def _meta_path(self, key_path: Path) -> Path:
         return key_path.with_suffix(".meta")
 
-    def _is_fresh(self, key_path: Path) -> bool:
+    def _is_fresh(self, key_path: Path, ttl: float) -> bool:
         meta = self._meta_path(key_path)
         if not meta.exists():
             return False
         try:
             written_at = float(meta.read_text())
-            return (time.time() - written_at) < self.ttl
+            return (time.time() - written_at) < ttl
         except Exception:
             return False
 
@@ -61,13 +62,14 @@ class DataCache:
     # Public API
     # ------------------------------------------------------------------
     def get(
-        self, ticker: str, start: str, end: str
+        self, ticker: str, start: str, end: str,
+        *, ttl: float | None = None, allow_stale: bool = False,
     ) -> Optional[pd.DataFrame]:
-        """Return cached DataFrame or None if missing / expired."""
+        """Return the cached DataFrame, or None if missing or (unless allowed) expired."""
         kp = self._key_path(ticker, start, end)
         if not kp.exists():
             return None
-        if not self._is_fresh(kp):
+        if not allow_stale and not self._is_fresh(kp, self.ttl if ttl is None else ttl):
             log.debug(f"[Cache] Stale: {kp.name}")
             return None
         try:
@@ -89,37 +91,3 @@ class DataCache:
             log.info(f"[Cache] Stored: {ticker} {start} -> {end} ({len(df)} bars)")
         except Exception as e:
             log.warning(f"[Cache] Write error for {kp}: {e}")
-
-    def invalidate(self, ticker: str, start: str, end: str) -> None:
-        """Remove a specific entry from the cache."""
-        kp = self._key_path(ticker, start, end)
-        for f in [kp, self._meta_path(kp)]:
-            try:
-                f.unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    def clear_all(self) -> int:
-        """Delete all cache files. Returns number of files deleted."""
-        count = 0
-        for f in self.cache_dir.glob("*.parquet"):
-            f.unlink(missing_ok=True)
-            count += 1
-        for f in self.cache_dir.glob("*.meta"):
-            f.unlink(missing_ok=True)
-        log.info(f"[Cache] Cleared {count} entries")
-        return count
-
-
-# Module-level singleton
-_default_cache = DataCache()
-
-
-def get(ticker: str, start: str, end: str) -> Optional[pd.DataFrame]:
-    """Get from default cache."""
-    return _default_cache.get(ticker, start, end)
-
-
-def put(ticker: str, start: str, end: str, df: pd.DataFrame) -> None:
-    """Put into default cache."""
-    _default_cache.put(ticker, start, end, df)

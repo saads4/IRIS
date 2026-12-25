@@ -1,178 +1,78 @@
-import { useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { X, Zap, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { automateStrategy, errorMessage, getAutomationModes } from '../api/client'
+import type { DeploymentMode, Tearsheet } from '../api/client'
+import { titleCase } from '../lib/format'
 import { useIRISStore } from '../store/irisStore'
+import Panel from './Panel'
 
-export default function AutomateModal() {
-  const {
-    automateUseExpert,
-    automateResult,
-    appPhase,
-    closeAutomateModal,
-    confirmAutomate,
-    tearsheet,
-  } = useIRISStore()
+export default function AutomateModal({ tearsheet, useExpert }: { tearsheet: Tearsheet; useExpert: boolean }) {
+  const close = useIRISStore((s) => s.closeAutomateModal)
+  const navigate = useNavigate()
+  const [mode, setMode] = useState<DeploymentMode>('simulation')
+  const [alpacaReady, setAlpacaReady] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-  const [confirmed, setConfirmed] = useState(false)
-  const isAutomating = appPhase === 'automating'
-  const strategyLabel = automateUseExpert ? 'Expert Strategy' : 'Your Strategy'
+  useEffect(() => {
+    getAutomationModes().then((m) => setAlpacaReady(m.alpaca_paper)).catch((err) => setError(errorMessage(err)))
+  }, [])
 
-  const handleConfirm = async () => {
-    setConfirmed(true)
-    await confirmAutomate()
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) close() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, close])
+
+  const alpacaBlocker =
+    useExpert ? 'Experts size positions continuously, so they can only be simulated.'
+    : tearsheet.currency === 'INR' ? 'Alpaca only trades US-listed assets.'
+    : !alpacaReady ? 'Set ALPACA_API_KEY and ALPACA_SECRET_KEY in .env to enable this.'
+    : null
+
+  const deploy = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await automateStrategy(tearsheet.run_id, mode, useExpert)
+      close()
+      navigate('/paper-trading') // the new deployment is at the top of the list
+    } catch (err) {
+      setError(errorMessage(err))
+      setBusy(false)
+    }
   }
 
+  const strategy = useExpert ? `the ${titleCase(tearsheet.expert_type)} expert` : 'your strategy'
   return (
-    <AnimatePresence>
-      <motion.div
-        className="modal-overlay"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && !isAutomating) closeAutomateModal()
-        }}
-      >
-        <motion.div
-          initial={{ scale: 0.9, opacity: 0, y: 20 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
-          exit={{ scale: 0.9, opacity: 0, y: 20 }}
-          transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-          className="iris-card"
-          style={{
-            width: '100%',
-            maxWidth: '480px',
-            margin: '1rem',
-            position: 'relative',
-          }}
-        >
-          {/* Close button */}
-          {!isAutomating && (
-            <button
-              onClick={closeAutomateModal}
-              style={{
-                position: 'absolute', top: '1rem', right: '1rem',
-                background: 'none', border: 'none', color: 'var(--text-secondary)',
-                cursor: 'pointer', padding: '0.25rem',
-              }}
-            >
-              <X size={18} />
-            </button>
-          )}
-
-          {/* Header */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', marginBottom: '1.25rem' }}>
-            <Zap size={20} color="var(--accent-teal)" />
-            <h3 className="font-mono" style={{ fontSize: '1rem', color: 'var(--text-primary)' }}>
-              Automate Strategy
-            </h3>
+    <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget && !busy) close() }}>
+      <div role="dialog" aria-modal="true" aria-label="Automate" className="w-full max-w-lg">
+        <Panel title={`Automate ${strategy} on ${tearsheet.strategy_spec.asset}`}>
+          <div className="form" style={{ gap: 8 }}>
+            <Option title="Local simulation" description="Simulated cash, updated after each daily close."
+              checked={mode === 'simulation'} onSelect={() => setMode('simulation')} />
+            <Option title="Alpaca paper account" disabled={alpacaBlocker !== null}
+              description={alpacaBlocker ?? 'Orders on your Alpaca paper account, filled at the next open.'}
+              checked={mode === 'alpaca_paper'} onSelect={() => setMode('alpaca_paper')} />
+            {error && <div className="alert" role="alert">{error}</div>}
+            <div className="flex justify-end gap-2">
+              <button className="btn" onClick={close} disabled={busy}>Cancel</button>
+              <button className="btn btn-primary" onClick={deploy} disabled={busy} autoFocus>{busy ? 'DEPLOYING…' : 'DEPLOY'}</button>
+            </div>
           </div>
+        </Panel>
+      </div>
+    </div>
+  )
+}
 
-          {/* Confirmation content */}
-          {!confirmed && !automateResult && (
-            <>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', lineHeight: 1.6, marginBottom: '1rem' }}>
-                You are about to deploy <strong style={{ color: 'var(--accent-teal)' }}>{strategyLabel}</strong> for
-                automated execution.
-              </p>
-
-              {tearsheet && (
-                <div className="iris-card-elevated" style={{
-                  padding: '0.875rem',
-                  marginBottom: '1.25rem',
-                  fontSize: '0.8125rem',
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                    <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>Run ID</span>
-                    <span className="font-mono" style={{ color: 'var(--accent-teal)' }}>
-                      {tearsheet.run_id.slice(0, 12)}…
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                    <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>Asset</span>
-                    <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
-                      {tearsheet.strategy_spec.asset}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span className="font-mono" style={{ color: 'var(--text-secondary)' }}>Strategy</span>
-                    <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
-                      {automateUseExpert ? tearsheet.expert_type : 'Trader'}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: '0.75rem' }}>
-                <button
-                  className="iris-btn iris-btn-secondary font-mono"
-                  onClick={closeAutomateModal}
-                  style={{ flex: 1 }}
-                >
-                  Cancel
-                </button>
-                <button
-                  className="iris-btn iris-btn-primary font-mono"
-                  onClick={handleConfirm}
-                  style={{ flex: 1 }}
-                >
-                  <Zap size={14} /> Confirm Deploy
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* Automating in progress */}
-          {isAutomating && !automateResult && (
-            <div style={{ textAlign: 'center', padding: '1rem 0' }}>
-              <Loader2 size={32} color="var(--accent-teal)" style={{ animation: 'spin 1s linear infinite', marginBottom: '1rem' }} />
-              <p className="font-mono" style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
-                Deploying strategy…
-              </p>
-              <div className="progress-bar" style={{ marginTop: '1rem' }}>
-                <div className="progress-bar-fill" style={{ width: '60%', animation: 'progress-fill 3s ease-in-out' }} />
-              </div>
-            </div>
-          )}
-
-          {/* Result */}
-          {automateResult && (
-            <div style={{ textAlign: 'center', padding: '1rem 0' }}>
-              {automateResult.error ? (
-                <>
-                  <AlertCircle size={36} color="var(--accent-red)" style={{ marginBottom: '0.75rem' }} />
-                  <p className="font-mono" style={{ color: 'var(--accent-red)', fontSize: '0.875rem', marginBottom: '0.5rem' }}>
-                    Automation Failed
-                  </p>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.8125rem' }}>
-                    {automateResult.error}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 size={36} color="var(--accent-green)" style={{ marginBottom: '0.75rem' }} />
-                  <p className="font-mono" style={{ color: 'var(--accent-green)', fontSize: '0.875rem', marginBottom: '0.5rem' }}>
-                    Strategy Deployed Successfully
-                  </p>
-                  {automateResult.message && (
-                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.8125rem' }}>
-                      {automateResult.message}
-                    </p>
-                  )}
-                </>
-              )}
-
-              <button
-                className="iris-btn iris-btn-secondary font-mono"
-                onClick={closeAutomateModal}
-                style={{ marginTop: '1.25rem' }}
-              >
-                Close
-              </button>
-            </div>
-          )}
-        </motion.div>
-      </motion.div>
-    </AnimatePresence>
+function Option({ title, description, checked, onSelect, disabled = false }: {
+  title: string; description: string; checked: boolean; onSelect: () => void; disabled?: boolean
+}) {
+  return (
+    <label className="option">
+      <input type="radio" name="automation-mode" checked={checked} onChange={onSelect} disabled={disabled} />
+      <span>{title}<span className="label block">{description}</span></span>
+    </label>
   )
 }

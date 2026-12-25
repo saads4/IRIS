@@ -37,14 +37,15 @@ Key Differences from Yahoo Finance:
 """
 from __future__ import annotations
 
-import os
 import json
+import threading
 import time
 import pyotp
 import httpx
 import pandas as pd
 from pathlib import Path
 from typing import Optional
+from app.config import settings
 from app.utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -52,6 +53,7 @@ log = get_logger(__name__)
 # ── SmartAPI base URL ────────────────────────────────────────────────────────
 _BASE = "https://apiconnect.angelbroking.com"
 _LOGIN_URL = f"{_BASE}/rest/auth/angelbroking/user/v1/loginByPassword"
+_LOGIN_RETRY_SECONDS = 60
 _CANDLE_URL = f"{_BASE}/rest/secure/angelbroking/historical/v1/getCandleData"
 _QUOTE_URL  = f"{_BASE}/rest/secure/angelbroking/market/v1/quote/"
 _SYMBOL_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -68,6 +70,15 @@ _INTERVAL_MAP = {
     "1month":"ONE_MONTH",
 }
 
+# Common index names -> SmartAPI trading symbols (upper-cased)
+_INDEX_ALIASES = {
+    "NIFTY": "NIFTY 50", "NIFTY50": "NIFTY 50",
+    "BANKNIFTY": "NIFTY BANK", "NIFTYBANK": "NIFTY BANK",
+}
+
+# SmartAPI returns at most 2000 daily candles per request
+_MAX_DAYS_PER_REQUEST = 1900
+
 # ── Symbol master cache path ─────────────────────────────────────────────────
 _SYMBOL_CACHE = Path(__file__).parent.parent / "cache" / "angelone_symbols.json"
 _SYMBOL_CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -76,31 +87,31 @@ _SYMBOL_CACHE.parent.mkdir(parents=True, exist_ok=True)
 class AngelOneClient:
     """
     Thread-safe SmartAPI client with auto-login and token caching.
-    Reads credentials from env vars:
+    Reads credentials from the application settings (.env):
       ANGELONE_API_KEY, ANGELONE_CLIENT_ID, ANGELONE_PASSWORD, ANGELONE_TOTP_SECRET
     """
 
     def __init__(self):
-        self.api_key    = os.getenv("ANGELONE_API_KEY", "")
-        self.client_id  = os.getenv("ANGELONE_CLIENT_ID", "")
-        self.password   = os.getenv("ANGELONE_PASSWORD", "")
-        self.totp_secret= os.getenv("ANGELONE_TOTP_SECRET", "")
+        self.api_key    = settings.angelone_api_key
+        self.client_id  = settings.angelone_client_id
+        self.password   = settings.angelone_password
+        self.totp_secret= settings.angelone_totp_secret
 
         self._jwt: Optional[str] = None
         self._jwt_expiry: float = 0.0
+        self._login_error: Optional[str] = None
+        self._login_retry_at: float = 0.0
         self._symbol_map: dict[tuple[str, str], str] = {}  # (exchange, symbol) -> token
+        self._lock = threading.RLock()   # agents share this client across threads
 
     # ── Credentials check ────────────────────────────────────────────────────
 
     def _creds_available(self) -> bool:
-        return bool(self.api_key and self.client_id and self.password)
+        return bool(self.api_key and self.client_id and self.password and self.totp_secret)
 
     # ── Authentication ───────────────────────────────────────────────────────
 
     def _get_totp(self) -> str:
-        """Generate current TOTP. Returns empty string if secret not configured."""
-        if not self.totp_secret:
-            return ""
         return pyotp.TOTP(self.totp_secret).now()
 
     def _login(self) -> str:
@@ -108,6 +119,10 @@ class AngelOneClient:
         Perform full SmartAPI login and return JWT token.
         Caches token for 20 hours (SmartAPI tokens expire in 24h).
         """
+        # Several agents ask at once, and repeated bad logins can lock the account.
+        if self._login_error and time.time() < self._login_retry_at:
+            raise ValueError(self._login_error)
+
         totp = self._get_totp()
         payload = {
             "clientcode": self.client_id,
@@ -131,19 +146,24 @@ class AngelOneClient:
         data = resp.json()
 
         if not data.get("status"):
-            raise ValueError(f"SmartAPI login failed: {data.get('message', 'Unknown error')}")
+            self._login_error = (f"SmartAPI login failed ({data.get('message', 'unknown error')}). "
+                                 "Check the ANGELONE_* values in .env, or switch to YFinance")
+            self._login_retry_at = time.time() + _LOGIN_RETRY_SECONDS
+            raise ValueError(self._login_error)
 
         jwt = data["data"]["jwtToken"]
         self._jwt = jwt
+        self._login_error = None
         self._jwt_expiry = time.time() + 72_000  # 20 hours
         log.info("[AngelOne] Authenticated successfully")
         return jwt
 
     def _get_jwt(self) -> str:
         """Return a valid JWT, re-authenticating if expired."""
-        if self._jwt and time.time() < self._jwt_expiry:
-            return self._jwt
-        return self._login()
+        with self._lock:
+            if self._jwt and time.time() < self._jwt_expiry:
+                return self._jwt
+            return self._login()
 
     def _auth_headers(self) -> dict:
         return {
@@ -162,62 +182,61 @@ class AngelOneClient:
 
     def _load_symbol_master(self) -> None:
         """
-        Download and cache the SmartAPI instrument master JSON.
-        Builds a fast lookup: (exchange, tradingsymbol) -> token.
+        Download the SmartAPI instrument master and keep NSE/BSE cash symbols
+        and indices as (exchange, symbol) -> token. Cached on disk for 24 hours.
         """
-        # Use cached file if less than 24 hours old
-        if _SYMBOL_CACHE.exists():
-            age = time.time() - _SYMBOL_CACHE.stat().st_mtime
-            if age < 86_400:
-                log.info("[AngelOne] Using cached symbol master")
-                with open(_SYMBOL_CACHE) as f:
-                    instruments = json.load(f)
-                self._build_symbol_map(instruments)
+        if _SYMBOL_CACHE.exists() and time.time() - _SYMBOL_CACHE.stat().st_mtime < 86_400:
+            try:
+                entries = json.loads(_SYMBOL_CACHE.read_text(encoding="utf-8"))
+                self._symbol_map = {(exch, sym): token for exch, sym, token in entries}
                 return
+            except ValueError:
+                log.warning("[AngelOne] Symbol cache is unreadable; downloading again")
 
         log.info("[AngelOne] Downloading symbol master...")
-        resp = httpx.get(_SYMBOL_URL, timeout=30.0)
+        resp = httpx.get(_SYMBOL_URL, timeout=60.0)
         resp.raise_for_status()
-        instruments = resp.json()
-
-        # Save cache
-        with open(_SYMBOL_CACHE, "w") as f:
-            json.dump(instruments, f)
-
-        self._build_symbol_map(instruments)
-        log.info(f"[AngelOne] Loaded {len(instruments)} instruments")
+        self._build_symbol_map(resp.json())
+        _SYMBOL_CACHE.write_text(
+            json.dumps([[*key, token] for key, token in self._symbol_map.items()]), encoding="utf-8")
+        log.info(f"[AngelOne] Loaded {len(self._symbol_map)} instruments")
 
     def _build_symbol_map(self, instruments: list) -> None:
         self._symbol_map = {}
         for inst in instruments:
-            key = (inst.get("exch_seg", ""), inst.get("symbol", "").split("-")[0].strip())
-            self._symbol_map[key] = inst.get("token", "")
+            exchange, symbol, token = inst.get("exch_seg"), inst.get("symbol", "").strip(), inst.get("token")
+            if exchange not in ("NSE", "BSE") or not symbol or not token:
+                continue
+            # NSE equities are listed as "RELIANCE-EQ". Only that suffix is removed:
+            # names may contain hyphens (BAJAJ-AUTO-EQ) and other series are not equities.
+            if exchange == "NSE" and symbol.endswith("-EQ"):
+                symbol = symbol[:-3]
+            self._symbol_map[(exchange, symbol.upper())] = token
 
-    def resolve_token(self, symbol: str, exchange: str = "NSE") -> str:
-        """
-        Resolve symbol name to SmartAPI token.
-        e.g. resolve_token("RELIANCE", "NSE") -> "2885"
+    def _symbols(self) -> dict[tuple[str, str], str]:
+        with self._lock:
+            if not self._symbol_map:
+                self._load_symbol_master()
+            return self._symbol_map
 
-        SmartAPI stores symbols like "RELIANCE-EQ" — we strip the suffix.
-        """
-        if not self._symbol_map:
-            self._load_symbol_master()
+    def resolve_token(self, symbol: str, exchange: str = "NSE") -> tuple[str, str]:
+        """Return (exchange, token), e.g. ("NSE", "2885") for RELIANCE."""
+        symbol = _INDEX_ALIASES.get(symbol.upper(), symbol.upper())
+        symbols = self._symbols()
+        for exch in (exchange, "BSE" if exchange == "NSE" else "NSE"):
+            if token := symbols.get((exch, symbol)):
+                return exch, token
+        raise ValueError(
+            f"Symbol '{symbol}' was not found on NSE or BSE. "
+            "Angel One covers Indian markets only; switch to YFinance for US and global symbols."
+        )
 
-        # Try exact match first, then with -EQ suffix
-        token = self._symbol_map.get((exchange, symbol))
-        if not token:
-            token = self._symbol_map.get((exchange, f"{symbol}-EQ"))
-        if not token:
-            # Try BSE if NSE fails
-            alt = "BSE" if exchange == "NSE" else "NSE"
-            token = self._symbol_map.get((alt, symbol))
-
-        if not token:
-            raise ValueError(
-                f"Symbol '{symbol}' not found on {exchange}. "
-                f"Check the SmartAPI symbol master for the correct name."
-            )
-        return token
+    def search(self, query: str, exchange: str = "NSE", limit: int = 20) -> list[dict]:
+        query = query.upper()
+        matches = [(sym, token) for (exch, sym), token in self._symbols().items()
+                   if exch == exchange and query in sym]
+        matches.sort(key=lambda m: (not m[0].startswith(query), len(m[0]), m[0]))
+        return [{"symbol": sym, "exchange": exchange, "token": token} for sym, token in matches[:limit]]
 
     # ── Historical candle data ────────────────────────────────────────────────
 
@@ -255,13 +274,12 @@ class AngelOneClient:
         if not data.get("status"):
             raise ValueError(f"SmartAPI candle error: {data.get('message', 'Unknown')}")
 
-        candles = data.get("data", [])
-        if not candles:
-            raise ValueError(f"SmartAPI returned no candles for {symbol} ({from_date} -> {to_date})")
+        candles = data.get("data") or []
 
         # Each candle: [timestamp, open, high, low, close, volume]
         df = pd.DataFrame(candles, columns=["Timestamp", "Open", "High", "Low", "Close", "Volume"])
-        df["Timestamp"] = pd.to_datetime(df["Timestamp"])
+        # "+05:30" timestamps -> plain dates, so they align with other providers
+        df["Timestamp"] = pd.to_datetime(df["Timestamp"].str[:19])
         df = df.set_index("Timestamp")
         for col in ["Open", "High", "Low", "Close", "Volume"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -278,7 +296,7 @@ class AngelOneClient:
         Fetch real-time LTP (Last Traded Price) and quote data.
         Returns dict with keys: ltp, open, high, low, close, volume.
         """
-        token = self.resolve_token(symbol, exchange)
+        exchange, token = self.resolve_token(symbol, exchange)
         payload = {
             "mode": "FULL",
             "exchangeTokens": {exchange: [token]},
@@ -311,6 +329,8 @@ class AngelOneClient:
             "low":     float(q.get("low", 0)),
             "close":   float(q.get("close", 0)),
             "volume":  int(q.get("tradeVolume", 0)),
+            "currency": "INR",
+            "provider": "angelone",
         }
 
 
@@ -354,25 +374,31 @@ def fetch_angelone(
     if not client._creds_available():
         raise EnvironmentError(
             "Angel One SmartAPI credentials not configured. "
-            "Set ANGELONE_API_KEY, ANGELONE_CLIENT_ID, ANGELONE_PASSWORD in .env"
+            "Set ANGELONE_API_KEY, ANGELONE_CLIENT_ID, ANGELONE_PASSWORD and ANGELONE_TOTP_SECRET in .env, "
+            "or switch the data source to YFinance."
         )
 
-    smartapi_interval = _INTERVAL_MAP.get(interval, "ONE_DAY")
-    token = client.resolve_token(ticker, exchange)
+    exchange, token = client.resolve_token(ticker, exchange)
 
-    # SmartAPI expects datetime strings with time
-    from_dt = f"{start} 09:00"
-    to_dt   = f"{end} 16:00"
+    frames = []
+    chunk_start, last = pd.Timestamp(start), pd.Timestamp(end)
+    while chunk_start <= last:
+        chunk_end = min(chunk_start + pd.Timedelta(days=_MAX_DAYS_PER_REQUEST), last)
+        frames.append(client.get_historical_candles(
+            symbol=ticker, exchange=exchange, token=token,
+            from_date=f"{chunk_start:%Y-%m-%d} 09:00",
+            to_date=f"{chunk_end:%Y-%m-%d} 16:00",
+            interval=_INTERVAL_MAP[interval],
+        ))
+        chunk_start = chunk_end + pd.Timedelta(days=1)
 
-    df = client.get_historical_candles(
-        symbol=ticker,
-        exchange=exchange,
-        token=token,
-        from_date=from_dt,
-        to_date=to_dt,
-        interval=smartapi_interval,
-    )
-
+    df = pd.concat([f for f in frames if not f.empty] or [pd.DataFrame()])
+    if df.empty:
+        raise ValueError(f"SmartAPI returned no candles for {ticker} ({start} -> {end})")
+    if interval == "1day":
+        df.index = df.index.normalize()
+    df = df[~df.index.duplicated()]
+    df.attrs["currency"] = "INR"
     return df
 
 

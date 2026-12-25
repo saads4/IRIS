@@ -1,95 +1,62 @@
-import { useIRISStore } from '../../store/irisStore'
-import type { TearsheetMetrics } from '../../api/client'
+import type { Tearsheet, TearsheetMetrics } from '../../api/client'
+import { percent } from '../../lib/format'
+import { SERIES } from '../../lib/theme'
+import Panel from '../Panel'
 
-interface MetricRow {
-  label: string
-  key: keyof TearsheetMetrics
-  format: (v: number) => string
-  goodWhen: 'higher' | 'lower'
-}
+const pct = (v: number) => percent(v)
+const ratio = (v: number) => v.toFixed(2)
 
-const ROWS: MetricRow[] = [
-  { label: 'Total Return', key: 'total_return', format: (v) => `${(v * 100).toFixed(1)}%`, goodWhen: 'higher' },
-  { label: 'Sharpe Ratio', key: 'sharpe', format: (v) => v.toFixed(2), goodWhen: 'higher' },
-  { label: 'Sortino Ratio', key: 'sortino', format: (v) => v.toFixed(2), goodWhen: 'higher' },
-  { label: 'Max Drawdown', key: 'max_drawdown', format: (v) => `${(v * 100).toFixed(1)}%`, goodWhen: 'lower' },
-  { label: 'Win Rate', key: 'win_rate', format: (v) => `${(v * 100).toFixed(1)}%`, goodWhen: 'higher' },
-  { label: 'Trade Count', key: 'trade_count', format: (v) => v.toString(), goodWhen: 'higher' },
-  { label: 'Volatility', key: 'volatility', format: (v) => `${(v * 100).toFixed(1)}%`, goodWhen: 'lower' },
+const ROWS: { label: string; key: keyof TearsheetMetrics; format: (v: number) => string; best: 'high' | 'low' | null }[] = [
+  { label: 'Total return', key: 'total_return', format: pct, best: 'high' },
+  { label: 'CAGR', key: 'cagr', format: pct, best: 'high' },
+  { label: 'Sharpe', key: 'sharpe', format: ratio, best: 'high' },
+  { label: 'Sortino', key: 'sortino', format: ratio, best: 'high' },
+  { label: 'Calmar', key: 'calmar', format: ratio, best: 'high' },
+  // Drawdowns are negative, so the highest is the mildest.
+  { label: 'Max drawdown', key: 'max_drawdown', format: pct, best: 'high' },
+  { label: 'Volatility', key: 'volatility', format: pct, best: 'low' },
+  { label: 'Win rate', key: 'win_rate', format: pct, best: 'high' },
+  { label: 'Closed trades', key: 'trade_count', format: String, best: null },
 ]
 
-function findWinnerCol(trader: number, expert: number, benchmark: number, goodWhen: 'higher' | 'lower'): number {
-  const vals = [trader, expert, benchmark]
-  if (goodWhen === 'higher') return vals.indexOf(Math.max(...vals))
-  return vals.indexOf(Math.min(...vals))
-}
-
-export default function ComparisonTable() {
-  const tearsheet = useIRISStore((s) => s.tearsheet)
-
-  if (!tearsheet) return null
-
-  const { trader_metrics: tm, expert_metrics: em, benchmark_metrics: bm } = tearsheet
-
+export default function ComparisonTable({ tearsheet }: { tearsheet: Tearsheet }) {
+  const columns = [
+    { label: 'Trader', metrics: tearsheet.trader_metrics, color: SERIES.trader },
+    { label: 'Expert', metrics: tearsheet.expert_metrics, color: SERIES.expert },
+    ...(tearsheet.benchmark_equity.length
+      ? [{ label: tearsheet.benchmark_name ?? 'SPY', metrics: tearsheet.benchmark_metrics, color: SERIES.benchmark }] : []),
+  ]
   return (
-    <div className="iris-card" style={{ padding: '1.25rem', overflowX: 'auto' }}>
-      <h3 className="font-mono" style={{
-        fontSize: '0.8125rem',
-        color: 'var(--text-secondary)',
-        textTransform: 'uppercase',
-        letterSpacing: '0.06em',
-        marginBottom: '1rem',
-      }}>
-        Trader vs Expert Comparison
-      </h3>
-
-      <table className="iris-table">
-        <thead>
-          <tr>
-            <th>Metric</th>
-            <th>Your Strategy</th>
-            <th>Expert Agent</th>
-            <th>SPY Benchmark</th>
-          </tr>
-        </thead>
-        <tbody>
-          {ROWS.map((row) => {
-            const tv = tm[row.key] as number
-            const ev = em[row.key] as number
-            const bv = bm[row.key] as number
-            const winner = findWinnerCol(tv, ev, bv, row.goodWhen)
-
-            return (
-              <tr key={row.key}>
-                <td style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-sans)' }}>
-                  {row.label}
-                </td>
-                <td style={{
-                  color: winner === 0 ? 'var(--accent-teal)' : 'var(--text-primary)',
-                  borderLeft: winner === 0 ? '3px solid var(--accent-teal)' : '3px solid transparent',
-                  fontWeight: winner === 0 ? 500 : 400,
-                }}>
-                  {row.format(tv)}
-                </td>
-                <td style={{
-                  color: winner === 1 ? 'var(--accent-amber)' : 'var(--text-primary)',
-                  borderLeft: winner === 1 ? '3px solid var(--accent-amber)' : '3px solid transparent',
-                  fontWeight: winner === 1 ? 500 : 400,
-                }}>
-                  {row.format(ev)}
-                </td>
-                <td style={{
-                  color: winner === 2 ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  borderLeft: winner === 2 ? '3px solid var(--text-secondary)' : '3px solid transparent',
-                  fontWeight: winner === 2 ? 500 : 400,
-                }}>
-                  {row.format(bv)}
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
+    <Panel title="Performance" flush>
+      <div className="overflow-x-auto">
+        <table className="table">
+          <thead>
+            <tr>
+              <th className="left">Best in row is bold</th>
+              {columns.map((c) => (
+                <th key={c.label}><span className="swatch align-middle" style={{ background: c.color }} /> {c.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ROWS.map(({ label, key, format, best }) => {
+              // Trade figures mean nothing for a series that closed no trades.
+              const values = columns.map(({ metrics }) =>
+                (key === 'win_rate' || key === 'trade_count') && !metrics.trade_count ? null : metrics[key])
+              const known = values.filter((v) => v !== null)
+              const top = best && new Set(known).size > 1 ? Math[best === 'high' ? 'max' : 'min'](...known) : null
+              return (
+                <tr key={key}>
+                  <td className="left label">{label}</td>
+                  {values.map((v, i) => (
+                    <td key={columns[i].label} className={v !== null && v === top ? 'best' : ''}>{v === null ? '—' : format(v)}</td>
+                  ))}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
   )
 }

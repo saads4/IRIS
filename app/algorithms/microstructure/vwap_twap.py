@@ -5,7 +5,7 @@ Provides: vwap, twap, execution_schedule
 from __future__ import annotations
 import numpy as np
 import pandas as pd
-from typing import List, Optional
+from typing import Optional
 
 
 def vwap(
@@ -42,7 +42,7 @@ def vwap(
         series_v = pd.Series(volume)
         rolling_pv = series_pv.rolling(window, min_periods=1).sum()
         rolling_v = series_v.rolling(window, min_periods=1).sum()
-        result = (rolling_pv / rolling_v.replace(0, np.nan)).fillna(method="bfill")
+        result = (rolling_pv / rolling_v.replace(0, np.nan)).fillna(pd.Series(close))
         return result.values
 
 

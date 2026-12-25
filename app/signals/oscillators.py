@@ -11,8 +11,8 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(com=period - 1, min_periods=period).mean()
     avg_loss = loss.ewm(com=period - 1, min_periods=period).mean()
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
+    # Equivalent to 100 - 100/(1 + gain/loss), but defined (100) when there are no losses
+    return 100 * avg_gain / (avg_gain + avg_loss).replace(0, np.nan)
 
 
 def macd(series: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9):

@@ -1,10 +1,11 @@
 """
 Performance metrics: Sharpe, Sortino, max_drawdown, CAGR, win_rate, Calmar.
 """
+from typing import Any, Dict, List
+
 import numpy as np
-import pandas as pd
+
 from app.nlp.schema import TearsheetMetrics
-from typing import List, Dict, Any
 
 
 def _returns(equity_curve: List[float]) -> np.ndarray:
@@ -19,7 +20,7 @@ def sharpe(equity_curve: List[float], rf: float = 0.04) -> float:
         return 0.0
     excess = rets - rf / 252
     std = np.std(excess, ddof=1)
-    if std == 0:
+    if std < 1e-12:       # flat curve
         return 0.0
     return float(np.mean(excess) / std * np.sqrt(252))
 
@@ -29,13 +30,11 @@ def sortino(equity_curve: List[float], rf: float = 0.04) -> float:
     if len(rets) < 2:
         return 0.0
     excess = rets - rf / 252
-    downside = excess[excess < 0]
-    if len(downside) == 0:
+    # Downside deviation: root mean square of the shortfalls over all days
+    downside = np.sqrt(np.mean(np.minimum(excess, 0) ** 2))
+    if downside == 0:
         return 0.0
-    downside_std = np.std(downside, ddof=1)
-    if downside_std == 0:
-        return 0.0
-    return float(np.mean(excess) / downside_std * np.sqrt(252))
+    return float(np.mean(excess) / downside * np.sqrt(252))
 
 
 def max_drawdown(equity_curve: List[float]) -> float:
@@ -54,15 +53,21 @@ def cagr(equity_curve: List[float], years: float) -> float:
     end = equity_curve[-1]
     if start <= 0:
         return 0.0
+    if end <= 0:
+        return -1.0
     return float((end / start) ** (1 / years) - 1)
 
 
+def _closed_trades(trade_log: List[Dict]) -> List[Dict]:
+    """Entries that closed a position, whatever their side (SELL, COVER, ROLL)."""
+    return [t for t in trade_log if t.get("pnl_pct") is not None]
+
+
 def win_rate(trade_log: List[Dict]) -> float:
-    sells = [t for t in trade_log if t.get("side") == "SELL" and t.get("pnl_pct") is not None]
-    if not sells:
+    closed = _closed_trades(trade_log)
+    if not closed:
         return 0.0
-    wins = sum(1 for t in sells if t.get("pnl_pct", 0) > 0)
-    return float(wins / len(sells))
+    return sum(t["pnl_pct"] > 0 for t in closed) / len(closed)
 
 
 def volatility_annualised(equity_curve: List[float]) -> float:
@@ -88,8 +93,8 @@ def compute_metrics(
     wr = win_rate(trade_log)
     vol = volatility_annualised(equity_curve)
     total_ret = (equity_curve[-1] - equity_curve[0]) / equity_curve[0] if equity_curve[0] > 0 else 0
-    calmar = abs(c / md) if md != 0 else 0.0
-    trade_count = len([t for t in trade_log if t.get("side") == "SELL"])
+    calmar = c / abs(md) if md != 0 else 0.0
+    trade_count = len(_closed_trades(trade_log))
 
     return TearsheetMetrics(
         sharpe=round(s, 3),

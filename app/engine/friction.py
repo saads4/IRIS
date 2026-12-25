@@ -1,9 +1,6 @@
 """
-FrictionModel: commission, slippage, market impact.
+FrictionModel: proportional commission and slippage.
 """
-import numpy as np
-
-
 class FrictionModel:
     def __init__(self, commission_pct: float = 0.001, slippage_pct: float = 0.0005):
         self.commission_pct = commission_pct

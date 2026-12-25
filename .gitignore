@@ -28,7 +28,6 @@ venv_new/
 
 # Env vars
 .env
-.env.example
 
 # IDEs
 .idea/
@@ -43,8 +42,10 @@ frontend/.nx/
 # Logs / Local DB
 *.log
 *.sqlite3
+iris.db*
+*.bak
 
 # Cache Data
-data/*_cache.parquet
-app/data/cache/*.parquet
+app/data/cache/
 node_modules/
+.pytest_cache/

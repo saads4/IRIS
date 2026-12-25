@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **Python 3.10+**
-- **Node.js 18+**
+- **Node.js 20.19+ or 22.12+**
 - Git
 
 ---
@@ -41,29 +41,11 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env`:
-
-```env
-# Auth
-JWT_SECRET=changeme
-admin_email=admin@iris.local
-admin_password=ChangeMe123!
-
-# LLM (at least one required for narrative generation)
-GROQ_API_KEY=<your-groq-key>
-OPENROUTER_API_KEY=<your-openrouter-key>
-OPENROUTER_MODEL=meta-llama/llama-3-8b-instruct:free
-
-# Angel One SmartAPI (only required for Angel One mode)
-# Get from: https://smartapi.angelbroking.com/
-ANGELONE_API_KEY=
-ANGELONE_CLIENT_ID=
-ANGELONE_PASSWORD=
-ANGELONE_TOTP_SECRET=
-```
+Every key is optional. Edit `.env` to add the ones you have; the file explains each.
 
 > **YFinance mode** works without any API keys.
 > **Angel One mode** requires all four `ANGELONE_*` credentials.
+> **Alpaca paper trading** requires paper-account keys.
 
 ---
 
@@ -72,13 +54,13 @@ ANGELONE_TOTP_SECRET=
 ```bash
 # Windows — set UTF-8 to avoid log encoding errors
 set PYTHONUTF8=1
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --reload-dir app --port 8000
 
 # macOS / Linux
-PYTHONUTF8=1 uvicorn app.main:app --reload --port 8000
+PYTHONUTF8=1 uvicorn app.main:app --reload --reload-dir app --port 8000
 ```
 
-Verify at `http://localhost:8000/health` → `{"status": "ok", "version": "0.2.0"}`
+Verify at `http://localhost:8000/health` → `{"status": "ok", "version": "0.3.0"}`
 
 ---
 
@@ -95,16 +77,7 @@ Hard-refresh (`Ctrl+Shift+R`) if styles look stale.
 
 ---
 
-## 6. Log in
-
-Default admin credentials:
-
-- **Email**: `admin@iris.local`
-- **Password**: `ChangeMe123!`
-
----
-
-## 7. Choose your data source
+## 6. Choose your data source
 
 Click the **Angel One ↔ YFinance** toggle in the top navigation bar.
 
@@ -117,7 +90,7 @@ The selection persists across sessions in your browser localStorage.
 
 ---
 
-## 8. Run a sample strategy
+## 7. Run a sample strategy
 
 ### YFinance mode (US stocks)
 
@@ -144,10 +117,11 @@ Click **RUN IRIS** — the equity curve and tearsheet should render within secon
 
 ---
 
-## 9. Running tests
+## 8. Running tests
 
 ```bash
-pytest tests/ -v
+pytest
+cd frontend && npm run lint && npm run build
 ```
 
 ---
@@ -156,13 +130,12 @@ pytest tests/ -v
 
 | Issue | Fix |
 |---|---|
-| **Angel One: credentials error** | Add all four `ANGELONE_*` keys to `.env` and restart |
+| **Angel One: login failed** | Check all four `ANGELONE_*` keys and restart. `ANGELONE_CLIENT_ID` is your login ID (like `A12345`), not the SmartAPI secret key |
 | **yfinance: no data** | US tickers: use bare symbol (`AAPL`). Indian: use bare (`RELIANCE` auto-adds `.NS`) |
 | **Charts empty** | Hard-refresh (`Ctrl+Shift+R`). Check backend logs for errors |
-| **Auth fails** | Ensure backend is on port 8000 and `VITE_API_BASE=http://localhost:8000` in `frontend/.env` |
 | **UnicodeEncodeError in logs** | Set `PYTHONUTF8=1` before starting uvicorn |
 | **Cache write errors (pyarrow)** | Run `pip install pyarrow` in your venv |
-| **Port already in use** | Change `--port 8001` and update `VITE_API_BASE` in `frontend/.env` |
+| **Shows "Offline"** | Start the backend. If it is not on port 8000, set `VITE_BACKEND_PORT` in `frontend/.env` and restart `npm run dev` |
 
 ---
 
@@ -172,7 +145,7 @@ pytest tests/ -v
 docker compose up --build
 ```
 
-Starts both backend (port 8000) and frontend (port 5173) together.
+Starts both backend (port 8000) and frontend (port 5173) together. The database is kept in the `iris-db` volume.
 
 ---
 
@@ -180,12 +153,13 @@ Starts both backend (port 8000) and frontend (port 5173) together.
 
 | Variable | Required | Description |
 |---|---|---|
-| `JWT_SECRET` | ✅ | Secret key for JWT token signing |
-| `admin_email` | ✅ | Default admin login email |
-| `admin_password` | ✅ | Default admin login password |
 | `GROQ_API_KEY` | ⚡ Recommended | Groq key for fast LLM narrative |
 | `OPENROUTER_API_KEY` | Optional | OpenRouter key (alternative LLM) |
 | `ANGELONE_API_KEY` | Angel One mode only | SmartAPI key |
 | `ANGELONE_CLIENT_ID` | Angel One mode only | SmartAPI client ID |
 | `ANGELONE_PASSWORD` | Angel One mode only | SmartAPI password |
 | `ANGELONE_TOTP_SECRET` | Angel One mode only | TOTP secret for 2FA |
+| `ANTHROPIC_API_KEY` | Optional | Anthropic key (alternative LLM) |
+| `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | Alpaca paper mode only | Paper-account keys |
+| `AUTOMATION_SYNC_MINUTES` | Optional | Minutes between deployment updates (default 30, 0 = off) |
+| `DB_URL` | Optional | Database location (default `sqlite:///./iris.db`) |

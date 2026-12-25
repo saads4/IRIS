@@ -13,7 +13,6 @@ def market_implied_returns(
     weights_mkt: np.ndarray,
     cov_matrix: np.ndarray,
     delta: float = 2.5,
-    rf: float = 0.04,
 ) -> np.ndarray:
     """
     Compute market-implied equilibrium excess returns (Pi) via reverse optimisation.
@@ -97,6 +96,5 @@ def black_litterman_weights(
     mu_bl = black_litterman_returns(
         cov_matrix, weights_mkt, P, Q, omega, delta, tau
     )
-    # Annualise if needed (BL returns are already in consistent units)
-    weights = max_sharpe_weights(mu_bl, cov_matrix, rf=rf)
-    return weights
+    # The posterior is in excess of the risk-free rate; the optimiser expects total returns.
+    return max_sharpe_weights(mu_bl + rf, cov_matrix, rf=rf)

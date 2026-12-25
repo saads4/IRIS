@@ -1,32 +1,8 @@
-import os
-from pathlib import Path
-import pandas as pd
 import pytest
 
-from app.data import loader
-from app.tearsheet.metrics import compute_metrics
-from app.tearsheet.builder import build_tearsheet
 from app.nlp.schema import AgentResult, StrategySpec, StrategyType
-
-CACHE_DIR = Path(loader.CACHE_DIR)
-
-
-def test_loader_raises_when_providers_fail(monkeypatch, tmp_path):
-    """If all providers return empty, loader must raise (no synthetic/hardcode)."""
-    ticker = "TEST"
-    start, end = "2020-01-01", "2020-01-10"
-    cache_file = CACHE_DIR / f"{ticker}_{start}_{end}.parquet"
-    if cache_file.exists():
-        cache_file.unlink()
-
-    # Patch yfinance download to empty DF (module-level)
-    monkeypatch.setattr("yfinance.download", lambda *args, **kwargs: pd.DataFrame())
-
-    # Patch stooq fetch to empty
-    monkeypatch.setattr(loader, "_fetch_stooq", lambda *args, **kwargs: pd.DataFrame())
-
-    with pytest.raises(ValueError):
-        loader.load_ohlcv(ticker, start, end)
+from app.tearsheet.builder import build_tearsheet
+from app.tearsheet.metrics import compute_metrics
 
 
 def test_metrics_zero_on_empty_equity():

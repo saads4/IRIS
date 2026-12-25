@@ -1,0 +1,6 @@
+*
+!app
+!requirements.txt
+**/__pycache__
+**/venv
+app/data/cache

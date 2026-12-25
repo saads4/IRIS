@@ -1,112 +1,67 @@
 """
 Portfolio Construction Expert Agent.
-Algorithms: Mean-Variance Optimisation (SLSQP) + Black-Litterman.
-Flow: fetch correlated assets → covariance matrix → BL posterior → max-Sharpe weights → simulate.
-Delegates all math to app.algorithms.portfolio.mean_variance and .black_litterman.
+
+Holds a diversified ETF basket with max-Sharpe (mean-variance) weights. The
+weights are re-optimised every quarter using only the preceding year of
+returns; Black-Litterman equilibrium weights are reported for comparison.
 """
 from __future__ import annotations
-import time
+
 import numpy as np
 import pandas as pd
-from app.agents.expert.base import BaseExpertAgent
-from app.nlp.schema import StrategySpec, AgentResult
-from app.data.loader import load_ohlcv
-from app.utils.logger import get_logger
 
-# ── Algorithm library imports ────────────────────────────────────────────────
-from app.algorithms.portfolio.mean_variance import max_sharpe_weights
+from app.agents.expert.base import BaseExpertAgent
 from app.algorithms.portfolio.black_litterman import black_litterman_weights
+from app.algorithms.portfolio.mean_variance import max_sharpe_weights
+from app.data.loader import market_defaults
+from app.nlp.schema import AgentResult, StrategySpec
+from app.utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# Diversified basket of assets to build portfolio
-BASKET = ["SPY", "QQQ", "GLD", "TLT", "IEF"]
+LOOKBACK = 252
+REBALANCE_EVERY = 63
 
 
 class PortfolioAgent(BaseExpertAgent):
     name = "Portfolio Const."
 
-    def run(self, spec: StrategySpec) -> AgentResult:
-        t0 = time.time()
-        log.info(f"[{self.name}] Running Mean-Variance + Black-Litterman Optimisation")
-        try:
-            dfs = {}
-            _provider = getattr(spec, 'data_provider', 'angelone')
-            for ticker in BASKET:
-                try:
-                    df = load_ohlcv(ticker, spec.start_date, spec.end_date,
-                                   data_provider=_provider)
-                    dfs[ticker] = df["Close"]
-                except Exception:
-                    pass
-
-            if len(dfs) < 2:
-                raise ValueError("Could not load enough assets for portfolio")
-
-            prices = pd.DataFrame(dfs).dropna()
-            returns = prices.pct_change().dropna().values
-            tickers = list(dfs.keys())
-            n = returns.shape[1]
-
-            # Annualised inputs for the algorithm library
-            mean_returns_ann = np.mean(returns, axis=0) * 252
-            cov_matrix_ann = np.cov(returns.T) * 252
-
-            # ── MVO max-Sharpe weights (SLSQP optimiser) ────────────────────
-            mvo_weights = max_sharpe_weights(
-                mean_returns=mean_returns_ann,
-                cov_matrix=cov_matrix_ann,
-                rf=0.04,
-            )
-
-            # ── Black-Litterman weights ──────────────────────────────────────
-            # Use equal market-cap weights as prior (no external views)
-            mkt_weights = np.ones(n) / n
+    def _simulate(self, spec: StrategySpec) -> AgentResult:
+        closes = {}
+        for ticker in market_defaults(spec.data_provider)["basket"]:
             try:
-                bl_weights = black_litterman_weights(
-                    cov_matrix=cov_matrix_ann,
-                    weights_mkt=mkt_weights,
-                    rf=0.04,
-                )
-            except Exception:
-                bl_weights = mvo_weights  # fallback to MVO if BL fails
+                closes[ticker] = self._load(ticker, spec)["Close"]
+            except ValueError as e:
+                log.warning(f"[{self.name}] Leaving out {ticker}: {e}")
+        if len(closes) < 2:
+            raise ValueError("Could not load enough assets to build a portfolio")
 
-            # Use MVO weights for the equity simulation
-            weights = mvo_weights
+        prices = pd.DataFrame(closes).dropna()
+        if len(prices) < 2:
+            raise ValueError("The portfolio assets share no price history in this period")
+        returns = prices.pct_change().dropna().to_numpy()
+        n = len(closes)
+        cost = spec.commission_pct + spec.slippage_pct
 
-            # ── Simulate daily rebalanced portfolio ──────────────────────────
-            capital = spec.initial_capital
-            equity = [capital]
-            dates = [str(d.date()) for d in prices.index[1:]]
+        target = np.full(n, 1 / n)
+        weights = np.zeros(n)
+        equity = float(spec.initial_capital)
+        curve = []
+        for i in range(len(prices)):
+            if i > 0:
+                grown = weights * (1 + returns[i - 1])
+                equity *= 1 + weights @ returns[i - 1]
+                weights = grown / grown.sum()          # weights drift with prices
+            if i % REBALANCE_EVERY == 0:
+                if i >= REBALANCE_EVERY:
+                    past = returns[max(0, i - LOOKBACK):i]
+                    target = max_sharpe_weights(past.mean(axis=0) * 252, np.cov(past.T) * 252, rf=0.04)
+                equity *= 1 - np.abs(target - weights).sum() * cost
+                weights = target.copy()
+            curve.append(round(equity, 2))
 
-            port_returns = returns @ weights
-            for r in port_returns:
-                capital = equity[-1] * (1 + r)
-                equity.append(round(capital, 2))
-            equity = equity[1:]  # align with dates
-
-            # ── Build metrics dict ───────────────────────────────────────────
-            metrics = {
-                f"mvo_w_{t}": round(float(w), 4)
-                for t, w in zip(tickers, mvo_weights)
-            }
-            metrics.update({
-                f"bl_w_{t}": round(float(w), 4)
-                for t, w in zip(tickers, bl_weights)
-            })
-
-            return AgentResult(
-                agent_name=self.name,
-                equity_curve=equity,
-                dates=dates,
-                trade_log=[],
-                metrics=metrics,
-                elapsed_seconds=round(time.time() - t0, 2),
-            )
-        except Exception as e:
-            log.error(f"[{self.name}] Error: {e}", exc_info=True)
-            return AgentResult(
-                agent_name=self.name,
-                error=str(e),
-                elapsed_seconds=round(time.time() - t0, 2),
-            )
+        recent_cov = np.cov(returns[-LOOKBACK:].T) * 252 if len(returns) > n else np.eye(n)
+        bl = black_litterman_weights(cov_matrix=recent_cov, weights_mkt=np.full(n, 1 / n), rf=0.04)
+        metrics = {f"mvo_w_{t}": round(float(w), 4) for t, w in zip(closes, target)}
+        metrics |= {f"bl_w_{t}": round(float(w), 4) for t, w in zip(closes, bl)}
+        return AgentResult(agent_name=self.name, equity_curve=curve, dates=self._dates(prices), metrics=metrics)

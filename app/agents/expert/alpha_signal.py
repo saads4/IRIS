@@ -1,137 +1,67 @@
 """
 Alpha Generation & Signal Research Expert Agent.
-Algorithms: Kalman Filter for dynamic hedge ratio + Pairs Trading / Stat Arb.
-Flow: cointegration test → kalman hedge ratio → spread z-score → trade on threshold.
-Uses the asset paired against SPY as the companion.
-Delegates all math to app.algorithms.alpha.kalman_filter and .pairs_trading.
+
+A Kalman filter tracks the asset's hedge ratio against the market companion
+(SPY, or NIFTY 50 in Angel One mode). The asset is bought when its spread is
+unusually low, shorted when unusually high, and closed when the spread
+reverts. Cointegration is reported alongside.
 """
 from __future__ import annotations
-import time
+
 import numpy as np
 import pandas as pd
-from app.agents.expert.base import BaseExpertAgent
-from app.nlp.schema import StrategySpec, AgentResult
-from app.data.loader import load_ohlcv
-from app.utils.logger import get_logger
 
-# ── Algorithm library imports ────────────────────────────────────────────────
+from app.agents.expert.base import BaseExpertAgent, simulate_exposure
 from app.algorithms.alpha.kalman_filter import KalmanHedgeFilter
 from app.algorithms.alpha.pairs_trading import cointegration_test, spread_zscore
+from app.data.loader import market_defaults
+from app.nlp.schema import AgentResult, StrategySpec
 
-log = get_logger(__name__)
+ENTRY_Z = 1.0
+
+
+def _reversion_exposure(z: np.ndarray) -> np.ndarray:
+    exposure = np.zeros(len(z))
+    position = 0
+    for i, score in enumerate(z):
+        if (position == 1 and score >= 0) or (position == -1 and score <= 0):
+            position = 0
+        elif position == 0 and abs(score) > ENTRY_Z:
+            position = -1 if score > 0 else 1
+        exposure[i] = position
+    return exposure
 
 
 class AlphaSignalAgent(BaseExpertAgent):
     name = "Alpha / Signal"
 
-    def run(self, spec: StrategySpec) -> AgentResult:
-        t0 = time.time()
-        log.info(f"[{self.name}] Running Kalman Filter + Pairs Trading (Cointegration)")
-        try:
-            _provider = getattr(spec, 'data_provider', 'angelone')
-            df_x = load_ohlcv("SPY", spec.start_date, spec.end_date,
-                              data_provider=_provider)
-            df_y = load_ohlcv(spec.asset, spec.start_date, spec.end_date,
-                              data_provider=_provider)
+    def _simulate(self, spec: StrategySpec) -> AgentResult:
+        companions = market_defaults(spec.data_provider)["companions"]
+        companion = next(c for c in companions if c != spec.asset.upper())
+        prices = pd.concat(
+            [self._load(companion, spec)["Close"], self._load(spec.asset, spec)["Close"]],
+            axis=1, keys=["companion", "asset"],
+        ).dropna()
+        if len(prices) < 40:
+            raise ValueError("Pairs analysis needs at least 40 trading days of shared history")
+        x, y = prices["companion"].to_numpy(), prices["asset"].to_numpy()
+        dates = self._dates(prices)
 
-            # Align on common dates
-            combined = pd.concat(
-                [df_x["Close"].rename("SPY"), df_y["Close"].rename(spec.asset)],
-                axis=1,
-            ).dropna()
-            x = combined["SPY"].values
-            y = combined[spec.asset].values
-            dates = [str(d.date()) for d in combined.index]
-            n = len(x)
+        coint = cointegration_test(y, x)
+        # Starting from the first observed ratio avoids a long artificial warm-up.
+        kalman = KalmanHedgeFilter(process_noise=1e-4, obs_noise=1e-3, init_beta=y[0] / x[0]).fit(x, y)
+        spread = kalman.spread(x, y)
+        exposure = _reversion_exposure(spread_zscore(spread, window=30))
+        equity, trades = simulate_exposure(y, dates, exposure, spec)
 
-            # ── Cointegration test via algorithm library ──────────────────────
-            try:
-                coint_result = cointegration_test(y, x, significance=0.05)
-                coint_pvalue   = coint_result["pvalue"]
-                coint_is_coint = coint_result["cointegrated"]
-                ols_hedge      = coint_result["hedge_ratio"]
-            except Exception:
-                coint_pvalue   = float("nan")
-                coint_is_coint = False
-                ols_hedge      = 1.0
-
-            # ── Kalman dynamic hedge ratio via algorithm library ───────────────
-            kf = KalmanHedgeFilter(process_noise=1e-4, obs_noise=1e-3)
-            kf.fit(x, y)
-            hedge = kf.beta_history  # shape (n,)
-
-            # ── Rolling z-score of Kalman spread ──────────────────────────────
-            spread = y - hedge * x
-            z = spread_zscore(spread, window=30)
-
-            # ── Pairs trading strategy ────────────────────────────────────────
-            capital = spec.initial_capital
-            equity = [capital]
-            position = 0        # +1 long asset / -1 short asset
-            entry_price = 0.0
-            trade_log = []
-
-            for i in range(1, n):
-                ret = (y[i] - y[i - 1]) / y[i - 1] if y[i - 1] > 0 else 0.0
-
-                if position == 1:
-                    equity.append(round(equity[-1] * (1 + ret), 2))
-                    if z[i] >= 0:
-                        pnl_pct = (y[i] - entry_price) / entry_price if entry_price > 0 else 0
-                        trade_log.append({
-                            "date": dates[i], "side": "SELL",
-                            "price": round(y[i], 2), "quantity": 100,
-                            "pnl_pct": round(pnl_pct * 100, 2),
-                        })
-                        position = 0
-
-                elif position == -1:
-                    equity.append(round(equity[-1] * (1 - ret), 2))
-                    if z[i] <= 0:
-                        pnl_pct = (entry_price - y[i]) / entry_price if entry_price > 0 else 0
-                        trade_log.append({
-                            "date": dates[i], "side": "SELL",
-                            "price": round(y[i], 2), "quantity": 100,
-                            "pnl_pct": round(pnl_pct * 100, 2),
-                        })
-                        position = 0
-
-                else:
-                    equity.append(equity[-1])
-                    if z[i] < -1.0:
-                        position = 1
-                        entry_price = y[i]
-                        trade_log.append({
-                            "date": dates[i], "side": "BUY",
-                            "price": round(y[i], 2), "quantity": 100, "pnl_pct": None,
-                        })
-                    elif z[i] > 1.0:
-                        position = -1
-                        entry_price = y[i]
-                        trade_log.append({
-                            "date": dates[i], "side": "BUY",
-                            "price": round(y[i], 2), "quantity": 100, "pnl_pct": None,
-                        })
-
-            return AgentResult(
-                agent_name=self.name,
-                equity_curve=equity,
-                dates=dates,
-                trade_log=trade_log,
-                paths=[hedge.tolist(), z.tolist()],   # hedge ratio + z-score for UI
-                metrics={
-                    "kalman_final_hedge":  round(float(hedge[-1]), 4),
-                    "ols_hedge_ratio":     round(float(ols_hedge), 4),
-                    "cointegration_pvalue": round(coint_pvalue, 6) if not np.isnan(coint_pvalue) else None,
-                    "cointegrated":        coint_is_coint,
-                    "spread_std":          round(float(np.std(spread)), 4),
-                },
-                elapsed_seconds=round(time.time() - t0, 2),
-            )
-        except Exception as e:
-            log.error(f"[{self.name}] Error: {e}", exc_info=True)
-            return AgentResult(
-                agent_name=self.name,
-                error=str(e),
-                elapsed_seconds=round(time.time() - t0, 2),
-            )
+        return AgentResult(
+            agent_name=self.name, equity_curve=equity, dates=dates, trade_log=trades,
+            metrics={
+                "paired_with": companion,
+                "kalman_final_hedge": round(float(kalman.beta_history[-1]), 4),
+                "ols_hedge_ratio": round(coint["hedge_ratio"], 4),
+                "cointegration_pvalue": coint["pvalue"] if np.isfinite(coint["pvalue"]) else None,
+                "cointegrated": bool(coint["cointegrated"]),
+                "time_in_market": round(float(np.mean(exposure != 0)), 4),
+            },
+        )

@@ -1,6 +1,8 @@
 """
 Pre-download and cache historical OHLCV data for common dev tickers.
 Usage: python scripts/seed_cache.py
+
+Uses Yahoo Finance, which needs no credentials.
 """
 import sys
 from pathlib import Path
@@ -23,7 +25,7 @@ def main():
     failed = []
     for ticker in TICKERS:
         try:
-            df = load_ohlcv(ticker, START, END)
+            df = load_ohlcv(ticker, START, END, data_provider="yfinance")
             log.info(f"  ✓ {ticker}: {len(df)} bars")
         except Exception as e:
             log.error(f"  ✗ {ticker}: {e}")

@@ -1,26 +1,29 @@
 import axios from 'axios'
 
-// In development, Vite proxies /api and /auth → backend (see vite.config.ts).
-// VITE_API_BASE is only needed for production builds pointing at a remote server.
-// Leave it unset in .env for local dev — the Vite proxy handles routing.
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || ''
+// Empty in development: Vite proxies /api to the backend (see vite.config.ts).
+// Set VITE_API_BASE only for builds that talk to a backend on another origin.
+export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || ''
 
-/* ── Axios Client ─────────────────────────────────────────────────────────── */
-const client = axios.create({
-  baseURL: `${API_BASE}/api`,
-  timeout: 180_000,
-})
+const client = axios.create({ baseURL: `${API_BASE}/api`, timeout: 180_000 })
 
-// Attach auth token if present in localStorage
-client.interceptors.request.use((config) => {
-  const token = localStorage.getItem('iris_token')
-  if (token) {
-    config.headers['Authorization'] = `Bearer ${token}`
+/** A message fit for the user, whatever went wrong. */
+export function errorMessage(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    const detail = err.response?.data?.detail
+    if (typeof detail === 'string') return detail
+    if (err.code === 'ECONNABORTED') return 'The request timed out. Try a shorter period.'
+    if (!err.response || err.response.status >= 500) return 'The backend is not responding. Check that it is running.'
+    return `Request failed (${err.response.status})`
   }
-  return config
-})
+  return err instanceof Error ? err.message : 'Unknown error'
+}
 
-/* ── TypeScript Interfaces matching backend Pydantic schemas ─────── */
+/* ── Types matching the backend's Pydantic models ──────────────────────── */
+
+export type DataProvider = 'angelone' | 'yfinance'
+
+export type ExpertType =
+  | 'risk_analysis' | 'derivatives' | 'portfolio' | 'alpha_signal' | 'fixed_income' | 'microstructure'
 
 export interface RunRequest {
   prompt: string
@@ -32,9 +35,8 @@ export interface RunRequest {
   slippage_bps: number
   max_position_pct: number
   monte_carlo_paths: number
-  expert_type?: string
-  groq_api_key?: string
-  data_provider?: string
+  expert_type: ExpertType
+  data_provider: DataProvider
 }
 
 export interface TearsheetMetrics {
@@ -52,9 +54,11 @@ export interface TearsheetMetrics {
 export interface TradeLogEntry {
   date: string
   side: string
-  price: number
+  price: number | null
   quantity: number
   pnl_pct: number | null
+  reason?: string
+  status?: string
 }
 
 export interface AgentResult {
@@ -62,9 +66,8 @@ export interface AgentResult {
   equity_curve: number[]
   dates: string[]
   trade_log: TradeLogEntry[]
-  metrics: Record<string, number>
+  metrics: Record<string, number | string | boolean | null>
   paths?: number[][]
-  error: string | null
   elapsed_seconds: number
 }
 
@@ -74,13 +77,13 @@ export interface StrategySpec {
   start_date: string
   end_date: string
   initial_capital: number
+  commission_pct: number
+  slippage_pct: number
   parsed_rules_text: string
-  confidence: number
   strategy_type: string
-  commission_pct?: number
-  slippage_pct?: number
-  max_position_pct?: number
-  risk_per_trade_pct?: number
+  /** Missing on runs saved by older versions */
+  warnings?: string[]
+  extracted_fields?: string[]
 }
 
 export interface Tearsheet {
@@ -94,6 +97,10 @@ export interface Tearsheet {
   benchmark_metrics: TearsheetMetrics
   narrative: string
   expert_type: string
+  /** The rest is missing on runs saved by older versions */
+  benchmark_name?: string
+  currency?: string
+  expert_automation_blocker?: string | null
 }
 
 export interface HistorySummary {
@@ -104,85 +111,76 @@ export interface HistorySummary {
   sharpe: number | null
   cagr: number | null
   max_drawdown: number | null
+  created_at: string
 }
 
-export interface AutomateResult {
-  status: string
-  run_id: string
-  message?: string
-  error?: string
+export type DeploymentMode = 'simulation' | 'alpaca_paper'
+
+export interface DeploymentSummary {
+  id: string
+  run_id: string | null
+  mode: DeploymentMode
+  strategy: 'trader' | 'expert'
+  status: 'active' | 'stopped'
+  asset: string
+  rules: string
+  expert_type: string
+  initial_capital: number
+  equity: number
+  return_pct: number
+  currency: string
+  as_of: string | null
+  cash: number | null
+  position_qty: number | null
+  last_price: number | null
+  trade_count: number
+  created_at: string
+  last_synced_at: string | null
+  last_error: string | null
 }
 
-export interface CurrentUser {
-  email: string
-  role: string
+export interface Deployment extends DeploymentSummary {
+  dates: string[]
+  equity_curve: number[]
+  trades: TradeLogEntry[]
 }
 
-export interface QuoteData {
-  symbol: string
-  exchange: string
-  token: string
-  ltp: number
-  open: number
-  high: number
-  low: number
-  close: number
-  volume: number
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
 }
 
-/* ── API Functions ───────────────────────────────────────────────────── */
+/* ── Endpoints ─────────────────────────────────────────────────────────── */
 
-/** Full pipeline: parse → trader + expert → verify → compare → narrate */
-export async function runStrategy(req: RunRequest): Promise<Tearsheet> {
-  const { data } = await client.post<Tearsheet>('/run', req)
-  return data
-}
+export const runStrategy = async (req: RunRequest) => (await client.post<Tearsheet>('/run', req)).data
 
-/** Parse-only for debugging */
-export async function parseStrategy(req: RunRequest): Promise<StrategySpec> {
-  const { data } = await client.post<StrategySpec>('/parse', req)
-  return data
-}
+/** Reads settings and rules from the prompt without running a backtest. */
+export const parseStrategy = async (req: RunRequest) => (await client.post<StrategySpec>('/parse', req)).data
 
-/** Get a single tearsheet by run ID */
-export async function getTearsheet(runId: string): Promise<Tearsheet> {
-  const { data } = await client.get<Tearsheet>(`/tearsheet/${runId}`)
-  return data
-}
+export const getTearsheet = async (runId: string) =>
+  (await client.get<Tearsheet>(`/tearsheet/${encodeURIComponent(runId)}`)).data
 
-/** List all past run summaries */
-export async function listTearsheets(): Promise<HistorySummary[]> {
-  const { data } = await client.get<HistorySummary[]>('/tearsheets')
-  return data
-}
+export const listTearsheets = async () => (await client.get<HistorySummary[]>('/tearsheets')).data
 
-/** Deploy (automate) a strategy from an existing run */
-export async function automateStrategy(
-  runId: string,
-  useExpert: boolean = false
-): Promise<AutomateResult> {
-  const { data } = await client.post<AutomateResult>(
-    `/automate/${runId}`,
-    null,
-    { params: { use_expert: useExpert } }
-  )
-  return data
-}
+export const getAutomationModes = async () =>
+  (await client.get<Record<DeploymentMode, boolean>>('/automation/modes')).data
 
-/** Get the currently authenticated user from the backend */
-export async function getMe(): Promise<CurrentUser> {
-  const { data } = await client.get<CurrentUser>('/auth/me', { baseURL: API_BASE })
-  return data
-}
+export const automateStrategy = async (runId: string, mode: DeploymentMode, useExpert: boolean) =>
+  (await client.post<Deployment>(`/automate/${encodeURIComponent(runId)}`, { mode, use_expert: useExpert })).data
 
-/** Real-time quote for an NSE/BSE symbol */
-export async function getQuote(symbol: string, exchange = 'NSE'): Promise<QuoteData> {
-  const { data } = await client.get<QuoteData>(`/quote/${symbol}`, { params: { exchange } })
-  return data
-}
+export const listDeployments = async () => (await client.get<DeploymentSummary[]>('/deployments')).data
 
-/** Health check */
-export async function healthCheck(): Promise<{ status: string; version: string }> {
+export const getDeployment = async (id: string) => (await client.get<Deployment>(`/deployments/${id}`)).data
+
+export const syncDeployment = async (id: string) => (await client.post<Deployment>(`/deployments/${id}/sync`)).data
+
+export const stopDeployment = async (id: string) => (await client.post<Deployment>(`/deployments/${id}/stop`)).data
+
+export const sendChat = async (messages: ChatMessage[], context: Record<string, unknown>) =>
+  (await client.post<{ message: string }>('/chat', { messages, strategy_context: context })).data.message
+
+export async function healthCheck(): Promise<void> {
   const { data } = await axios.get(`${API_BASE}/health`, { timeout: 5000 })
-  return data
+  // A proxy or static host may answer 200 with an HTML page.
+  if (data?.status !== 'ok') throw new Error('Unexpected health response')
 }
